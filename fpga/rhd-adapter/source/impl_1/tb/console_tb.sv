@@ -126,6 +126,20 @@ module console_tb;
 	end
 	always @(wclk_en) wclk_chg_t = $realtime;
 
+	// sck (spi0_sck in the top), Intan-like words, always running: since T5.7
+	// the console's second snapshot runs on it (§8.10), and the record
+	// completes when both windows have closed (H5); without sck every line
+	// would wait for the 10 ms sck timeout
+	reg sck = 0;
+	integer se;
+	initial begin
+		#3000;
+		forever begin
+			for (se = 0; se < 16; se = se + 1) begin #20.833 sck = 1; #20.833 sck = 0; end
+			#(41.667 * (2 + {$random(seed)} % 5));
+		end
+	end
+
 	// ---------------- wclk-domain sources ----------------
 	reg rdy_s = 0, valid_s = 0;		// scenario requests, applied on wclk
 	reg cdr_rdy = 0, cdr_valid = 0;
@@ -181,7 +195,7 @@ module console_tb;
 		.din(din), .pos(pos), .pat_blocks(pat_blocks), .pat_errors(pat_errors));
 
 	console #(.DIV(DIV), .TIMEOUT(TO), .MODE_PATTERN(1'b1)) console0 (
-		.clkin(clkin), .wclk(wclk), .con_rst_n(con_rst_n), .lock_sync(lock_sync),
+		.clkin(clkin), .wclk(wclk), .sck(sck), .con_rst_n(con_rst_n), .lock_sync(lock_sync),
 		.cdr_rdy(cdr_rdy), .cdr_valid(cdr_valid), .phase(phase),
 		.eye_center(eye_center), .eye_width(eye_width),
 		.pat_blocks(pat_blocks), .pat_errors(pat_errors), .con_tx(con_tx));

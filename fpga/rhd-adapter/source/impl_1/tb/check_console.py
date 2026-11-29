@@ -12,7 +12,8 @@ edge after that second's snap_req toggle ("-" if wclk did not run).
 
 Every line is parsed with companion_console.parse_line (the Tunki parser),
 and checked:
-  - t, lock as given; mode=pattern; the D6 fields "-";
+  - t, lock as given; mode=pattern; the D6 fields "-" (and cut, why, spi,
+    §8.10: `-` in the bench build);
   - snap=ok: exp is not stale, and ph/eye/rx/crc are the values of the 3rd
     or 4th edge's candidate (one wclk edge, so not torn; §8.7 S2, U8),
     with eye per U7; that record becomes the last good one. The first ok
@@ -113,7 +114,8 @@ def main(path):
             fail(no, f"parse_line rejects it ({e}): {line}")
             continue
         want = dict(t=t, link=None, lock=lock, mode="pattern", sent=None, rep=None,
-                    skip=None, gap=None, down=None, hw=None, mm=None, design=None, flags=None)
+                    skip=None, gap=None, down=None, hw=None, mm=None, design=None, flags=None,
+                    cut=None, why=None, spi=None)   # T5.7 fields: `-` in the bench build
         diff = {key: (want[key], got[key]) for key in want if want[key] != got[key]}
         if diff:
             fail(no, f"fields differ (want, got) {diff}")

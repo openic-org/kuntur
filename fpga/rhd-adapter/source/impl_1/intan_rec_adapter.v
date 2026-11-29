@@ -274,10 +274,46 @@ module intan_rec_adapter (
 	
 
 
-
+	wire [31:0] lm_down_events;
+	wire [3:0] lm_down_cause;
+	wire lm_link_down;
+	wire [31:0] con_host_write_changes;
+	wire [21:0] con_host_mismatch_regs;
+	wire [31:0] con_slip_repeat, con_slip_skip, con_frames_sentinel_served;
+	wire [15:0] emu_rd_a0, emu_rd_b0, emu_rd_a1, emu_rd_b1;
+	wire emu_rd_valid, emu_frame_start, emu_cmd_strobe, emu_cfg_valid_s;
+	wire [4:0] emu_rd_slot;
+	wire [15:0] emu_data_rx_q;
+	wire [175:0] emu_cfg_regs_s;
+	
+	localparam STORED_PHASE = 9'd200;
 
 
 	wire con_rst_n;
+	
+	
+	
+	wire [7:0] frx_dout;
+	wire frx_hdr_start, frx_hdr_bad, frx_frame_end, frx_crc_ok, frx_is_sample;
+	wire [31:0] frx_frame_index, fpa_smp_index;
+	wire fpa_buf_we, fpa_smp_invalid, fpa_smp_commit;
+	wire [6:0] fpa_buf_waddr;
+	wire [7:0]fpa_smp_flags;
+	wire [15:0] fpa_buf_wdata;
+	wire fpa_cfg_strobe, fpa_sts_strobe;
+	wire [175:0] fpa_cfg_regs;
+	wire [15:0] fpa_sts_design_id;
+	wire [7:0] fpa_sts_valid;
+	wire [15:0] fpa_sts_alt_cmd;
+	wire [63:0] fpa_sts_answer;
+	wire [31:0] fpa_sts_fifo0_overflow, fpa_frames_received, fpa_frames_crc_failed, fpa_frame_index_gaps, fpa_frames_cut;
+	reg frx_lock, lock_sync_reg;
+	wire frx_locked, frx_stepping;
+	reg con_rst_n_w, con_rst_n_s, con_rst_n_w_0, con_rst_n_s_0;
+
+
+	
+	
 
 	console_por console_por_0 (
 		.clk	(clkin),
@@ -301,9 +337,10 @@ module intan_rec_adapter (
 	console #(
 		.DIV (24'd12000000),
 		.TIMEOUT (24'd120000),
-		.MODE_PATTERN (`KUNTUR_VARIANT == 4'd3)
+		.MODE_PATTERN (`KUNTUR_VARIANT == 4'd3),
+		.STORED_PHASE (STORED_PHASE)
 	) console0 (
-		// inputs
+		// inputs - wclk, clkin
 		.clkin	(clkin),
 		.wclk	(wclk),
 		.con_rst_n	(con_rst_n),
@@ -315,27 +352,30 @@ module intan_rec_adapter (
 		.eye_width	(eye_width),
 		.pat_blocks	(pat_blocks),
 		.pat_errors	(pat_errors),
+		// inputs - sck
+		.sck					(spi0_sck),
+		.link_down				(lm_link_down),
+		.down_events			(lm_down_events),
+		.down_cause				(lm_down_cause),
+		.frames_received			(fpa_frames_received),
+		.frames_crc_failed		(fpa_frames_crc_failed),
+		.frames_cut				(fpa_frames_cut),
+		.frame_index_gaps		(fpa_frame_index_gaps),
+		.stepping				(frx_stepping),
+		.sts_strobe				(fpa_sts_strobe),
+		.sts_design_id			(fpa_sts_design_id),
+		.smp_commit				(fpa_smp_commit),
+		.smp_flags				(fpa_smp_flags),
+		.frames_sentinel_served	(con_frames_sentinel_served),
+		.slip_repeat			(con_slip_repeat),
+		.slip_skip				(con_slip_skip),
+		.host_write_changes		(con_host_write_changes),
+		.host_mismatch_regs		(con_host_mismatch_regs),
+		.cfg_valid_s			(emu_cfg_valid_s),
 		// outputs
 		.con_tx	(con_tx)
 	);
 	
-
-	wire [7:0] frx_dout;
-	wire frx_hdr_start, frx_hdr_bad, frx_frame_end, frx_crc_ok, frx_is_sample;
-	wire [31:0] frx_frame_index, fpa_smp_index;
-	wire fpa_buf_we, fpa_smp_commit, fpa_smp_invalid;
-	wire [6:0] fpa_buf_waddr;
-	wire [7:0]fpa_smp_flags;
-	wire [15:0] fpa_buf_wdata;
-	wire fpa_cfg_strobe, fpa_sts_strobe;
-	wire [175:0] fpa_cfg_regs;
-	wire [15:0] fpa_sts_design_id;
-	wire [7:0] fpa_sts_valid;
-	wire [15:0] fpa_sts_alt_cmd;
-	wire [63:0] fpa_sts_answer;
-	wire [31:0] fpa_sts_fifo0_overflow, fpa_frames_received, fpa_frames_crc_failed, fpa_frame_index_gaps, fpa_frames_cut;
-	reg frx_lock, lock_sync_reg;
-	wire frx_locked;
 
 	// T5
 	
@@ -352,7 +392,7 @@ module intan_rec_adapter (
 	
 	
 	frame_rx #(
-		.STORED_PHASE	(9'd200),
+		.STORED_PHASE	(STORED_PHASE),
 		.LOCK_TIMEOUT	(9'd100),
 		.N_FAIL			(4'd8)
 	) frame_rx_0 (
@@ -374,7 +414,7 @@ module intan_rec_adapter (
 		.hdr_start	(frx_hdr_start),
 		.dout_en	(),
 		.locked		(frx_locked),
-		.stepping	(),
+		.stepping	(frx_stepping),
 		.bitsel		(),
 		.relocks	()		
 	);
@@ -385,6 +425,7 @@ module intan_rec_adapter (
 		.wclk	(wclk),
 		.din	(frx_dout),	// 8b dout
 		.hdr_start	(frx_hdr_start),
+		.rstb_cnt	(con_rst_n_w),
 		// outputs
 		.hdr_bad	(frx_hdr_bad),
 		.frame_end	(frx_frame_end),
@@ -412,13 +453,6 @@ module intan_rec_adapter (
 		.frames_cut	(fpa_frames_cut)	// 32b
 	);
 	
-	
-	wire [15:0] emu_rd_a0, emu_rd_b0, emu_rd_a1, emu_rd_b1;
-	wire emu_rd_valid, emu_frame_start, emu_cmd_strobe, emu_cfg_valid_s;
-	wire [4:0] emu_rd_slot;
-	wire [15:0] emu_data_rx_q;
-	wire [175:0] emu_cfg_regs_s;
-	wire lm_link_down;
 	
 	
 	emu_answer emu_answer_0 (
@@ -458,14 +492,15 @@ module intan_rec_adapter (
 		.cfg_regs	(fpa_cfg_regs),	// 176b
 		// inputs - sck
 		.rstb_s	(rst_n_emu),
+		.rstb_cnt	(con_rst_n_s),
 		.sck	(spi0_sck),
 		.data_rx_q	(emu_data_rx_q),	// 16b
 		.cmd_strobe	(emu_cmd_strobe),
 		// outputs - sck
 		.cfg_regs_s	(emu_cfg_regs_s),	// 176b
 		.cfg_valid_s	(emu_cfg_valid_s),
-		.host_write_changes	(),	// 32b
-		.host_mismatch_regs	()	//22b
+		.host_write_changes	(con_host_write_changes),	// 32b
+		.host_mismatch_regs	(con_host_mismatch_regs)	//22b
 	);
 		
 		
@@ -481,8 +516,9 @@ module intan_rec_adapter (
 		.smp_invalid	(fpa_smp_invalid),
 		.smp_index	(fpa_smp_index),
 		.smp_flags	(fpa_smp_flags),
-		// inputs - sclk
-		.rstb_s	(rst_n_emu),		// rst_n_emu
+		// inputs - sck
+		.rstb_s	(rst_n_emu),
+		.rstb_cnt	(con_rst_n_s),
 		.sck	(spi0_sck),		// spi0_sck
 		.frame_start	(emu_frame_start),
 		.rd_slot	(emu_rd_slot),	// CONVERT(C), C= 0...31
@@ -493,11 +529,11 @@ module intan_rec_adapter (
 		.rd_a1	(emu_rd_a1),
 		.rd_b1	(emu_rd_b1),
 		.rd_valid	(emu_rd_valid),
-		.serve_index	(),
-		.serve_flags	(),
-		.slip_repeat	(),
-		.slip_skip	(),
-		.frames_sentinel_served	()
+		.serve_index	(),	// 32b
+		.serve_flags	(),	// 8b
+		.slip_repeat	(con_slip_repeat),	// 32b
+		.slip_skip	(con_slip_skip),	// 32b
+		.frames_sentinel_served	(con_frames_sentinel_served)	// 32b
 	);
 	
 	
@@ -505,6 +541,7 @@ module intan_rec_adapter (
 	link_mon link_mon_0 (
 		// inputs - clk side
 		.rstb_c	(rst_n_sup),
+		.rstb_cnt	(con_rst_n),
 		.clk	(clkin),
 		.pll_lock_s	(lock_sync),
 		// inputs - TUN_CLK side
@@ -516,9 +553,28 @@ module intan_rec_adapter (
 		.locked	(frx_locked),
 		// outputs - clk domain
 		.link_down	(lm_link_down),
-		.down_events	(),
-		.down_cause	()
+		.down_events	(lm_down_events),	// 32b
+		.down_cause	(lm_down_cause)	// 4b
 	);
+	
+	
+	
+	// synchronizer
+	always@(negedge con_rst_n or posedge wclk)
+		if (!con_rst_n) begin
+			con_rst_n_w <= 1'b0; con_rst_n_w_0 <= 1'b0;
+		end
+		else begin
+			con_rst_n_w <= con_rst_n_w_0; con_rst_n_w_0 <= 1'b1;
+		end
+	
+	always@(negedge con_rst_n or posedge spi0_sck)
+		if (!con_rst_n) begin
+			con_rst_n_s <= 1'b0; con_rst_n_s_0 <= 1'b0;
+		end
+		else begin
+			con_rst_n_s <= con_rst_n_s_0; con_rst_n_s_0 <= 1'b1;
+		end
 
 
 
@@ -534,6 +590,7 @@ endmodule
 module link_mon (
 	// inputs - clk side
 	input  wire	rstb_c,
+	input  wire	rstb_cnt,
 	input  wire	clk,
 	input  wire	pll_lock_s,
 	// inputs - TUN_CLK side
@@ -645,8 +702,8 @@ module link_mon (
 	// down_events
 	reg ld_d;
 	
-	always@(negedge rstb_c or posedge clk)
-		if (!rstb_c) begin
+	always@(negedge rstb_cnt or posedge clk)
+		if (!rstb_cnt) begin
 			ld_d <= 1'b1;
 			down_events <= 32'd0;
 		end
@@ -676,6 +733,7 @@ module cfg_sync (
 	input  wire	[175:0]	cfg_regs,	// 176b
 	// inputs - sck
 	input  wire	rstb_s,
+	input  wire	rstb_cnt,
 	input  wire	sck,
 	input  wire	[15:0]	data_rx_q,	// 16b
 	input  wire	cmd_strobe,
@@ -692,6 +750,7 @@ module cfg_sync (
 	reg [175:0] cfg_hold;
 	reg req_s1, req_s, req_d;
 	wire ack;
+	reg cnt_en;
 	
 	
 	// crossings, wclk side
@@ -765,18 +824,38 @@ module cfg_sync (
 			host_shadow[15] <= 8'd0; host_shadow[16] <= 8'd0; host_shadow[17] <= 8'd0; host_shadow[18] <= 8'd0; host_shadow[19] <= 8'd0;
 			host_shadow[20] <= 8'd0; host_shadow[21] <= 8'd0;
 			host_written <= 22'd0;
-			host_write_changes <= 32'd0;
+			cnt_en <= 1'b0;
 		end
 		else begin
-			if ( cmd_strobe && (code == `RHD_WRITE_CODE) && (r <= 6'd21) ) begin
-				if ( !host_written[r] || (host_shadow[r] != d) ) begin
-					if (host_write_changes != 32'hffffffff)
-						host_write_changes <= host_write_changes + 32'd1;
-					host_shadow[r] <= d;
-					host_written[r] <= 1'b1;
+			cnt_en <= 1'b1;
+			if (cnt_en) begin
+				if ( cmd_strobe && (code == `RHD_WRITE_CODE) && (r <= 6'd21) ) begin
+					if ( !host_written[r] || (host_shadow[r] != d) ) begin
+						host_shadow[r] <= d;
+						host_written[r] <= 1'b1;
+					end
+
 				end
 			end
 		end
+	
+	
+	
+	always@(negedge rstb_cnt or posedge sck)
+		if (!rstb_cnt) begin
+			host_write_changes <= 32'd0;
+		end
+		else begin
+			if (cnt_en) begin
+				if ( cmd_strobe && (code == `RHD_WRITE_CODE) && (r <= 6'd21) ) begin
+					if ( !host_written[r] || (host_shadow[r] != d) ) begin
+						if (host_write_changes != 32'hffffffff)
+							host_write_changes <= host_write_changes + 32'd1;
+					end
+				end
+			end
+		end
+	
 	
 	
 	// host_mismatch_regs
@@ -1059,8 +1138,9 @@ module triple_buffer (
 	input  wire	smp_invalid,
 	input  wire	[31:0]	smp_index,
 	input  wire	[7:0]	smp_flags,
-	// inputs - sclk
+	// inputs - sck
 	input  wire	rstb_s,		// rst_n_emu
+	input  wire	rstb_cnt,
 	input  wire	sck,		// spi0_sck
 	input  wire	frame_start,
 	input  wire	[4:0]	rd_slot,	// CONVERT(C), C= 0...31
@@ -1229,6 +1309,7 @@ module triple_buffer (
 	wire d_take, d_repeat, d_consume, d_skip_en, held_next, rdv;
 	wire [15:0] d_skip;
 	wire [1:0] rb;
+	reg cnt_en;
 	
 	// decision at fs_edge
 	assign d_take	 =	fs_edge && !ld_s && (new_n != 16'd0) && c_valid;	// newest valid -> take it
@@ -1248,9 +1329,10 @@ module triple_buffer (
 			fs_d <= 1'b0; held_v <= 1'b0; repeat_flag <= 1'b0; sent_flag <= 1'b0; started <= 1'b0;
 			rbank <= 2'd2; n_r <= 16'd0; nv_r <= 16'd0;
 			serve_index <= 32'd0; serve_flags <= 8'd0;
-			slip_repeat <= 32'd0; slip_skip <= 32'd0; frames_sentinel_served <= 32'd0;
+			cnt_en <= 1'b0;
 		end
 		else begin
+			cnt_en <= 1'b1;
 			fs_d <= frame_start;
 			rbank <= rb;
 			held_v <= held_next;
@@ -1266,22 +1348,32 @@ module triple_buffer (
 				serve_flags <= c_flags;
 				started <= 1'b1;
 			end
-			if (d_repeat) begin
-				if (slip_repeat != 32'hffffffff)
-					slip_repeat <= slip_repeat + 1;
-			end
-			if (d_skip_en) begin
-				if ( ({1'b0,slip_skip} + {1'b0,d_skip}) >=33'h0ffffffff )
-					slip_skip <= 32'hffffffff;
-				else
-					slip_skip <= slip_skip + d_skip;
-			end
-			if ( !rdv && ( fs_edge || !sent_flag) )
-				if (frames_sentinel_served != 32'hffffffff)
-					frames_sentinel_served <= frames_sentinel_served + 1;
 			
 			sent_flag <= (fs_edge) ? !rdv : ( sent_flag || !rdv );
 			
+		end
+	
+	
+	always@(negedge rstb_cnt or posedge sck)
+		if (!rstb_cnt) begin
+			slip_repeat <= 32'd0; slip_skip <= 32'd0; frames_sentinel_served <= 32'd0;
+		end
+		else begin
+			if (cnt_en) begin
+				if (d_repeat) begin
+					if (slip_repeat != 32'hffffffff)
+						slip_repeat <= slip_repeat + 1;
+				end
+				if (d_skip_en) begin
+					if ( ({1'b0,slip_skip} + {1'b0,d_skip}) >=33'h0ffffffff )
+						slip_skip <= 32'hffffffff;
+					else
+						slip_skip <= slip_skip + d_skip;
+				end
+				if ( !rdv && ( fs_edge || !sent_flag) )
+					if (frames_sentinel_served != 32'hffffffff)
+						frames_sentinel_served <= frames_sentinel_served + 1;
+			end
 		end
 	
 	
@@ -1330,6 +1422,7 @@ module frame_parse (
 	input  wire	wclk,
 	input  wire	[7:0]	din,	// dout
 	input  wire	hdr_start,
+	input  wire	rstb_cnt,
 	// outputs
 	output reg	hdr_bad,
 	output reg	frame_end,
@@ -1456,29 +1549,29 @@ module frame_parse (
 	
 	
 	// frames_crc_failed counter
-	always@(negedge rstb or posedge wclk)
-		if (!rstb)
+	always@(negedge rstb_cnt or posedge wclk)
+		if (!rstb_cnt)
 			frames_crc_failed <= 32'd0;
 		else if (frames_crc_failed_en && (frames_crc_failed != 32'hffffffff))
 			frames_crc_failed <= frames_crc_failed + 1;
 	
 	// frames_received counter
-	always@(negedge rstb or posedge wclk)
-		if (!rstb)
+	always@(negedge rstb_cnt or posedge wclk)
+		if (!rstb_cnt)
 			frames_received <= 32'd0;
 		else if (frames_received_en && (frames_received != 32'hffffffff))
 			frames_received <= frames_received + 1;
 	
 	// frame_index_gaps counter
-	always@(negedge rstb or posedge wclk)
-		if (!rstb)
+	always@(negedge rstb_cnt or posedge wclk)
+		if (!rstb_cnt)
 			frame_index_gaps <= 32'd0;
 		else if ( frame_index_gaps_en && (frame_index_gaps != 32'hffffffff))
 			frame_index_gaps <= frame_index_gaps + 1;
 	
 	// frames_cut counter
-	always@(negedge rstb or posedge wclk)
-		if (!rstb)
+	always@(negedge rstb_cnt or posedge wclk)
+		if (!rstb_cnt)
 			frames_cut <= 32'd0;
 		else if (frames_cut_en && (frames_cut != 32'hffffffff))
 			frames_cut <= frames_cut + 1;
@@ -2321,8 +2414,10 @@ endmodule
 module console #(
 	parameter DIV = 24'd12000000,
 	parameter TIMEOUT = 24'd120000,
-	parameter MODE_PATTERN = 1'b1
+	parameter MODE_PATTERN = 1'b1,
+	parameter STORED_PHASE = 9'd200
 )(
+	// inputs - wclk, clkin
 	input  wire	clkin,
 	input  wire	wclk,
 	input  wire	con_rst_n,
@@ -2334,6 +2429,27 @@ module console #(
 	input  wire	[8:0]	eye_width,
 	input  wire	[31:0]	pat_blocks,
 	input  wire	[31:0]	pat_errors,
+	// inputs - sck
+	input  wire	sck,
+	input  wire	link_down,
+	input  wire	[31:0]	down_events,
+	input  wire	[3:0]	down_cause,
+	input  wire	[31:0]	frames_received,
+	input  wire	[31:0]	frames_crc_failed,
+	input  wire	[31:0]	frames_cut,
+	input  wire	[31:0]	frame_index_gaps,
+	input  wire	stepping,
+	input  wire	sts_strobe,
+	input  wire	[15:0]	sts_design_id,
+	input  wire	smp_commit,
+	input  wire	[7:0]	smp_flags,
+	input  wire	[31:0]	frames_sentinel_served,
+	input  wire	[31:0]	slip_repeat,
+	input  wire	[31:0]	slip_skip,
+	input  wire	[31:0]	host_write_changes,
+	input  wire	[21:0]	host_mismatch_regs,
+	input  wire	cfg_valid_s,
+	// outputs
 	output wire	con_tx
 );
 	
@@ -2369,6 +2485,37 @@ module console #(
 	wire uart_start;
 	wire [7:0] uart_data;
 
+
+	wire [31:0] sh_frames_received, sh_frames_crc_failed, sh_frames_cut, sh_frame_index_gaps;
+	wire sh_stepping, sh_design_seen, sh_flags_seen;
+	wire [15:0] sh_design;
+	wire [7:0] sh_flags;
+	wire snap_ack_s, snap_req_s;
+	wire [31:0] sh_sent, sh_rep, sh_skip, sh_hw;
+	wire [21:0] sh_mm;
+	wire sh_cfg_valid_s;
+	
+	wire h_spi_ok;
+	wire h_link_down;
+	wire [31:0]	h_down_events;
+	wire [3:0]	h_why;
+	wire [31:0]	h_sent;
+	wire [31:0]	h_rep;
+	wire [31:0]	h_skip;
+	wire [31:0]	h_hw;
+	wire [21:0]	h_mm;
+	wire h_cfg_valid_s;
+	wire [31:0]	h_frames_received;
+	wire [31:0]	h_frames_crc_failed;
+	wire [31:0]	h_frames_cut;
+	wire [31:0]	h_frame_index_gaps;
+	wire h_stepped;
+	wire [15:0]	h_design;
+	wire h_design_seen;
+	wire [7:0]	h_flags;
+	wire h_flags_seen;
+	
+	
 	
 	
 	console_timer #(
@@ -2393,6 +2540,17 @@ module console #(
 		.eye_width	(eye_width),
 		.pat_blocks	(pat_blocks),
 		.pat_errors	(pat_errors),
+		
+		.frames_received		(frames_received),
+		.frames_crc_failed	(frames_crc_failed),
+		.frames_cut			(frames_cut),
+		.frame_index_gaps	(frame_index_gaps),
+		.stepping			(stepping),
+		.sts_strobe			(sts_strobe),
+		.sts_design_id		(sts_design_id),
+		.smp_commit			(smp_commit),
+		.smp_flags			(smp_flags),
+		
 		// outputs
 		.sh_cdr_rdy	(sh_cdr_rdy),
 		.sh_cdr_valid	(sh_cdr_valid),
@@ -2401,7 +2559,40 @@ module console #(
 		.sh_eye_width	(sh_eye_width),
 		.sh_pat_blocks	(sh_pat_blocks),
 		.sh_pat_errors	(sh_pat_errors),
+		
+		.sh_frames_received		(sh_frames_received),
+		.sh_frames_crc_failed	(sh_frames_crc_failed),
+		.sh_frames_cut			(sh_frames_cut),
+		.sh_frame_index_gaps		(sh_frame_index_gaps),
+		.sh_stepping			(sh_stepping),
+		.sh_design				(sh_design),
+		.sh_design_seen			(sh_design_seen),
+		.sh_flags				(sh_flags),
+		.sh_flags_seen			(sh_flags_seen),
+	
 		.snap_ack	(snap_ack)
+	);
+	
+	
+	console_shadow_s console_shadow_s_0 (
+		// inputs
+		.rst_n					(con_rst_n),
+		.sck					(sck),
+		.snap_req_s				(snap_req_s),
+		.frames_sentinel_served	(frames_sentinel_served),	// 32b
+		.slip_repeat			(slip_repeat),	// 32b
+		.slip_skip				(slip_skip),	// 32b
+		.host_write_changes		(host_write_changes),	// 32b
+		.host_mismatch_regs		(host_mismatch_regs),	// 22b
+		.cfg_valid_s			(cfg_valid_s),
+		// outputs
+		.sh_sent		(sh_sent),	// 32b
+		.sh_rep			(sh_rep),	// 32b
+		.sh_skip		(sh_skip),	// 32b
+		.sh_hw			(sh_hw),	// 32b
+		.sh_mm			(sh_mm),	// 22b
+		.sh_cfg_valid_s	(sh_cfg_valid_s),
+		.snap_ack_s		(snap_ack_s)
 	);
 	
 	
@@ -2424,6 +2615,26 @@ module console #(
 		.sh_eye_width	(sh_eye_width),
 		.sh_pat_blocks	(sh_pat_blocks),
 		.sh_pat_errors	(sh_pat_errors),
+		.snap_ack_s			(snap_ack_s),
+		.sh_sent			(sh_sent),
+		.sh_rep				(sh_rep),
+		.sh_skip			(sh_skip),
+		.sh_hw				(sh_hw),
+		.sh_mm				(sh_mm),
+		.sh_cfg_valid_s		(sh_cfg_valid_s),
+		.sh_frames_received		(sh_frames_received),
+		.sh_frames_crc_failed	(sh_frames_crc_failed),
+		.sh_frames_cut			(sh_frames_cut),
+		.sh_frame_index_gaps		(sh_frame_index_gaps	),
+		.sh_stepping	(sh_stepping),
+		.sh_design		(sh_design),
+		.sh_design_seen	(sh_design_seen),
+		.sh_flags		(sh_flags),
+		.sh_flags_seen	(sh_flags_seen),
+		.link_down		(link_down),
+		.down_events	(down_events),
+		.down_cause		(down_cause),
+
 		// outputs
 		.h_t	(h_t),
 		.h_lock	(h_lock),
@@ -2436,13 +2647,35 @@ module console #(
 		.h_pat_blocks	(h_pat_blocks),
 		.h_pat_errors	(h_pat_errors),
 		.snap_req	(snap_req),
-		.go	(go)
+		.go	(go),
+		.h_spi_ok		(h_spi_ok),
+		.h_link_down	(h_link_down),
+		.h_down_events	(h_down_events),
+		.h_why	(h_why),
+		.h_sent	(h_sent),
+		.h_rep	(h_rep),
+		.h_skip	(h_skip),
+		.h_hw	(h_hw),
+		.h_mm	(h_mm),
+		.h_cfg_valid_s		(h_cfg_valid_s),
+		.h_frames_received	(h_frames_received),
+		.h_frames_crc_failed	(h_frames_crc_failed),
+		.h_frames_cut		(h_frames_cut),
+		.h_frame_index_gaps	(h_frame_index_gaps),
+		.h_stepped		(h_stepped),
+		.h_design		(h_design),
+		.h_design_seen	(h_design_seen),
+		.h_flags		(h_flags),
+		.h_flags_seen	(h_flags_seen),
+		.snap_req_s		(snap_req_s)
 	);
 	
 	
 	
+	
 	console_fmt #(
-		.MODE_PATTERN (MODE_PATTERN)
+		.MODE_PATTERN (MODE_PATTERN),
+		.STORED_PHASE (STORED_PHASE)
 	) console_fmt_0 (
 		// inputs
 		.clk	(clkin),
@@ -2459,12 +2692,31 @@ module console #(
 		.pat_blocks	(h_pat_blocks),
 		.pat_errors	(h_pat_errors),
 		.uart_rdy	(uart_rdy),
+		.h_spi_ok	(h_spi_ok),
+		.h_link_down	(h_link_down),
+		.h_down_events	(h_down_events),
+		.h_why	(h_why),
+		.h_sent	(h_sent),
+		.h_rep	(h_rep),
+		.h_skip	(h_skip),
+		.h_hw	(h_hw),
+		.h_mm	(h_mm),
+		.h_cfg_valid_s	(h_cfg_valid_s),
+		.h_frames_received	(h_frames_received),
+		.h_frames_crc_failed	(h_frames_crc_failed),
+		.h_frames_cut	(h_frames_cut),
+		.h_frame_index_gaps	(h_frame_index_gaps),
+		.h_stepped	(h_stepped),
+		.h_design	(h_design),
+		.h_design_seen	(h_design_seen),
+		.h_flags	(h_flags),
+		.h_flags_seen	(h_flags_seen),
+
 		// outputs
 		.uart_start	(uart_start),
 		.uart_data	(uart_data),
 		.busy	()
 	);
-	
 	
 	
 	
@@ -2525,7 +2777,99 @@ endmodule
 
 
 
+
+
+
+module console_shadow_s (
+	// inputs
+	input  wire	rst_n,
+	input  wire	sck,
+	input  wire	snap_req_s,
+	input  wire	[31:0]	frames_sentinel_served,
+	input  wire	[31:0]	slip_repeat,
+	input  wire	[31:0]	slip_skip,
+	input  wire	[31:0]	host_write_changes,
+	input  wire	[21:0]	host_mismatch_regs,
+	input  wire	cfg_valid_s,
+	// outputs
+	output reg	[31:0]	sh_sent,
+	output reg	[31:0]	sh_rep,
+	output reg	[31:0]	sh_skip,
+	output reg	[31:0]	sh_hw,
+	output reg	[21:0]	sh_mm,
+	output reg	sh_cfg_valid_s,
+	output reg	snap_ack_s
+);
+
+	reg req_s1, req_s2, req_s3;
+	wire req_t;
+	reg rst_w1, rst_w2;
+	
+	
+	// reset pulse synchronizer - async rst_n
+	always@(negedge rst_n or posedge sck)
+		if (!rst_n) begin
+			rst_w1 <= 1'b0;
+			rst_w2 <= 1'b0;
+		end
+		else begin
+			rst_w1 <= 1'b1;
+			rst_w2 <= rst_w1;
+		end
+	
+		
+	// synchronizer
+	always@(negedge rst_w2 or posedge sck)
+		if (!rst_w2) begin
+			req_s1 <= 1'b0;
+			req_s2 <= 1'b0;
+			req_s3 <= 1'b0;
+		end
+		else begin
+			req_s1 <= snap_req_s;
+			req_s2 <= req_s1;
+			req_s3 <= req_s2;
+	end
+	
+	assign req_t = req_s3 ^ req_s2;
+	
+	
+	// toggle
+	always@(negedge rst_w2 or posedge sck)
+		if (!rst_w2)
+			snap_ack_s <= 1'b0;
+		else if (req_t)
+			snap_ack_s <= ~snap_ack_s;
+	
+	
+	// copy
+	always@(negedge rst_w2 or posedge sck)
+		if (!rst_w2) begin
+			sh_sent <= 32'd0;
+			sh_rep <= 32'd0;
+			sh_skip <= 32'd0;
+			sh_hw <= 32'd0;
+			sh_mm <= 22'd0;
+			sh_cfg_valid_s <= 1'b0;
+		end
+		else if (req_t) begin
+			sh_sent <= frames_sentinel_served;
+			sh_rep <= slip_repeat;
+			sh_skip <= slip_skip;
+			sh_hw <= host_write_changes;
+			sh_mm <= host_mismatch_regs;
+			sh_cfg_valid_s <= cfg_valid_s;
+		end
+	
+endmodule
+
+
+
+
+
+
 module console_shadow (
+	// inputs
 	input  wire	rst_n,
 	input  wire	wclk,
 	input  wire	snap_req,
@@ -2536,6 +2880,16 @@ module console_shadow (
 	input  wire	[8:0]	eye_width,
 	input  wire	[31:0]	pat_blocks,
 	input  wire	[31:0]	pat_errors,
+	input  wire	[31:0]	frames_received,
+	input  wire	[31:0]	frames_crc_failed,
+	input  wire	[31:0]	frames_cut,
+	input  wire	[31:0]	frame_index_gaps,
+	input  wire	stepping,
+	input  wire	sts_strobe,
+	input  wire	[15:0] sts_design_id,
+	input  wire	smp_commit,
+	input  wire	[7:0] smp_flags,
+	// outputs
 	output reg	sh_cdr_rdy,
 	output reg	sh_cdr_valid,
 	output reg	[8:0]	sh_phase,
@@ -2543,12 +2897,24 @@ module console_shadow (
 	output reg	[8:0]	sh_eye_width,
 	output reg	[31:0]	sh_pat_blocks,
 	output reg	[31:0]	sh_pat_errors,
+	output reg	[31:0]	sh_frames_received,
+	output reg	[31:0]	sh_frames_crc_failed,
+	output  reg	[31:0]	sh_frames_cut,
+	output  reg	[31:0]	sh_frame_index_gaps,
+	output  reg	sh_stepping,
+	output  reg	[15:0]	sh_design,
+	output  reg	sh_design_seen,
+	output  reg	[7:0]	sh_flags,
+	output  reg	sh_flags_seen,
 	output reg	snap_ack
 );
 
 	reg req_s1, req_s2, req_s3;
 	wire req_t;
 	reg rst_w1, rst_w2;
+	reg [15:0] design_q;
+	reg design_seen, flags_seen;
+	reg [7:0] flags_q;
 	
 	
 	// reset pulse synchronizer - async rst_n
@@ -2587,6 +2953,26 @@ module console_shadow (
 			snap_ack <= ~snap_ack;
 	
 	
+	// additional counters & registers
+	always@(negedge rst_w2 or posedge wclk)
+		if (!rst_w2) begin
+			design_q <= 1'b0;
+			design_seen <= 1'b0;
+			flags_q <= 1'b0;
+			flags_seen <= 1'b0;
+		end
+		else begin
+			if (sts_strobe) begin
+				design_q <= sts_design_id;
+				design_seen <= 1'b1;
+			end
+			if (smp_commit) begin
+				flags_q <= smp_flags;
+				flags_seen <= 1'b1;
+			end
+		end
+	
+	
 	// copy
 	always@(negedge rst_w2 or posedge wclk)
 		if (!rst_w2) begin
@@ -2597,6 +2983,15 @@ module console_shadow (
 			sh_eye_width <= 9'd0;
 			sh_pat_blocks <= 32'd0;
 			sh_pat_errors <= 32'd0;
+			sh_frames_received <= 32'd0;
+			sh_frames_crc_failed <= 32'd0;
+			sh_frames_cut <= 32'd0;
+			sh_frame_index_gaps <= 32'd0;
+			sh_stepping <= 1'b0;
+			sh_design <= 16'd0;
+			sh_design_seen <= 1'b0;
+			sh_flags <= 8'd0;
+			sh_flags_seen <= 1'b0;
 		end
 		else if (req_t) begin
 			sh_cdr_rdy <= cdr_rdy;
@@ -2606,6 +3001,15 @@ module console_shadow (
 			sh_eye_width <= eye_width;
 			sh_pat_blocks <= pat_blocks;
 			sh_pat_errors <= pat_errors;
+			sh_frames_received <= frames_received;
+			sh_frames_crc_failed <= frames_crc_failed;
+			sh_frames_cut <= frames_cut;
+			sh_frame_index_gaps <= frame_index_gaps;
+			sh_stepping <= stepping;
+			sh_design <= design_q;
+			sh_design_seen <= design_seen;
+			sh_flags <= flags_q;
+			sh_flags_seen <= flags_seen;
 		end
 	
 endmodule
@@ -2634,6 +3038,26 @@ module console_snap #(
 	input  wire	[8:0]	sh_eye_width,
 	input  wire	[31:0]	sh_pat_blocks,
 	input  wire	[31:0]	sh_pat_errors,
+	input  wire	snap_ack_s,
+	input  wire	[31:0]	sh_sent,
+	input  wire	[31:0]	sh_rep,
+	input  wire	[31:0]	sh_skip,
+	input  wire	[31:0]	sh_hw,
+	input  wire	[21:0]	sh_mm,
+	input  wire	sh_cfg_valid_s,
+	input  wire	[31:0]	sh_frames_received,
+	input  wire	[31:0]	sh_frames_crc_failed,
+	input  wire	[31:0]	sh_frames_cut,
+	input  wire	[31:0]	sh_frame_index_gaps,
+	input  wire	sh_stepping,
+	input  wire	[15:0]	sh_design,
+	input  wire	sh_design_seen,
+	input  wire	[7:0]	sh_flags,
+	input  wire	sh_flags_seen,
+	input  wire	link_down,
+	input  wire	[31:0]	down_events,
+	input  wire	[3:0]	down_cause,
+	
 	// outputs
 	output reg	[31:0] h_t,
 	output reg	h_lock,
@@ -2646,13 +3070,40 @@ module console_snap #(
 	output reg	[31:0]	h_pat_blocks,
 	output reg	[31:0]	h_pat_errors,
 	output reg	snap_req,
-	output reg	go
+	output reg	go,
+	output reg	h_spi_ok,
+	output reg	h_link_down,
+	output reg	[31:0]	h_down_events,
+	output reg	[3:0]	h_why,
+	output reg	[31:0]	h_sent,
+	output reg	[31:0]	h_rep,
+	output reg	[31:0]	h_skip,
+	output reg	[31:0]	h_hw,
+	output reg	[21:0]	h_mm,
+	output reg	h_cfg_valid_s,
+	output reg	[31:0]	h_frames_received,
+	output reg	[31:0]	h_frames_crc_failed,
+	output reg	[31:0]	h_frames_cut,
+	output reg	[31:0]	h_frame_index_gaps,
+	output reg	h_stepped,
+	output reg	[15:0]	h_design,
+	output reg	h_design_seen,
+	output reg	[7:0]	h_flags,
+	output reg	h_flags_seen,
+	output reg	snap_req_s
 );
 
-	reg [2:0] snap_a;
-	wire ack_t, pending;
-	reg window, go_capture;
-	reg [23:0] cnt0;
+	reg [2:0] snap_a, snap_a_s;
+	wire ack_t, pending, ack_t_s, pending_s;
+	reg window, window_s, go_capture;
+	reg [23:0] cnt_w, cnt_s;
+	reg [3:0] why_acc;
+	wire close_w, close_s, done;
+	reg rec;
+	
+	assign close_w = window && (ack_t || (cnt_w == TIMEOUT-1) );
+	assign close_s = window_s && (ack_t_s || (cnt_s == TIMEOUT-1) );
+	assign done = rec && !tick && (close_w || !window) && (close_s || !window_s);
 	
 	// synchronizer
 	always@(posedge clk)
@@ -2661,14 +3112,20 @@ module console_snap #(
 	assign ack_t = snap_a[2] ^ snap_a[1];
 	assign pending = snap_req ^ snap_a[1];
 	
+	// synchronizer
+	always@(posedge clk)
+		snap_a_s <= {snap_a_s[1:0],snap_ack_s};
+	
+	assign ack_t_s = snap_a_s[2] ^ snap_a_s[1];
+	assign pending_s = snap_req_s ^ snap_a_s[1];
+	
+	
 	// TIMEOUT Window 
 	always@(negedge rst_n or posedge clk)
 		if (!rst_n) begin
-			cnt0 <= 24'd0;
-			snap_req <= 1'b0;
 			window <= 1'b0;
-			h_t <= 32'd0;
-			h_lock <= 1'b0;
+			cnt_w <= 24'd0;
+			snap_req <= 1'b0;
 			h_snap_ok <= 1'b0;
 			h_cdr_rdy <= 1'b0;
 			h_cdr_valid <= 1'b0;
@@ -2677,20 +3134,26 @@ module console_snap #(
 			h_eye_width <= 9'd0;
 			h_pat_blocks <= 32'd0;
 			h_pat_errors <= 32'd0;
-			go_capture <= 1'b0;
+			h_frames_received <= 32'd0;
+			h_frames_crc_failed <= 32'd0;
+			h_frames_cut <= 32'd0;
+			h_frame_index_gaps <= 32'd0;
+			h_stepped <= 1'b0;
+			h_design <= 16'd0;
+			h_design_seen <= 1'b0;
+			h_flags <= 8'd0;
+			h_flags_seen <= 1'b0;
 		end
 		else begin
-			go_capture <= 1'b0;
 			if (tick) begin
 				window <= 1'b1;
-				cnt0 <= 24'd0;
+				cnt_w <= 24'd0;
 				if (!pending)
 					snap_req <= ~snap_req;
 			end
 			else if (window) begin
 				if (ack_t) begin
-					h_t <= t;
-					h_lock <= lock_sync;
+					window <= 1'b0;
 					h_snap_ok <= 1'b1;
 					h_cdr_rdy <= sh_cdr_rdy;
 					h_cdr_valid <= sh_cdr_valid;
@@ -2699,18 +3162,95 @@ module console_snap #(
 					h_eye_width <= sh_eye_width;
 					h_pat_blocks <= sh_pat_blocks;
 					h_pat_errors <= sh_pat_errors;
-					go_capture <= 1'b1;
-					window <= 1'b0;
+					h_frames_received <= sh_frames_received;
+					h_frames_crc_failed <= sh_frames_crc_failed;
+					h_frames_cut <= sh_frames_cut;
+					h_frame_index_gaps <= sh_frame_index_gaps;
+					h_stepped <= !sh_stepping;
+					h_design <= sh_design;
+					h_design_seen <= sh_design_seen;
+					h_flags <= sh_flags;
+					h_flags_seen <= sh_flags_seen;
 				end
-				else if (cnt0 == TIMEOUT-1) begin
-					h_t <= t;
-					h_lock <= lock_sync;
+				else if (cnt_w == TIMEOUT-1) begin
 					h_snap_ok <= 1'b0;
-					go_capture <= 1'b1;
 					window <= 1'b0;
 				end
 				else
-					cnt0 <= cnt0 + 1;
+					cnt_w <= cnt_w + 1;
+			end
+		end
+	
+	
+	// TIMEOUT Window 
+	always@(negedge rst_n or posedge clk)
+		if (!rst_n) begin
+			h_sent <= 32'd0;
+			h_rep <= 32'd0;
+			h_skip <= 32'd0;
+			h_hw <= 32'd0;
+			h_mm <= 22'd0;
+			h_cfg_valid_s <= 1'b0;
+			h_spi_ok <= 1'b0;
+			window_s <= 1'b0;			
+			snap_req_s <= 1'b0;
+			cnt_s <= 24'd0;
+		end
+		else begin
+			if (tick) begin
+				window_s <= 1'b1;
+				cnt_s <= 24'd0;
+				if (!pending_s)
+					snap_req_s <= ~snap_req_s;
+			end
+			else if (window_s) begin
+				if (ack_t_s) begin
+					h_sent <= sh_sent;
+					h_rep <= sh_rep;
+					h_skip <= sh_skip;
+					h_hw <= sh_hw;
+					h_mm <= sh_mm;
+					h_cfg_valid_s <= sh_cfg_valid_s;
+					h_spi_ok <= 1'b1;
+					window_s <= 1'b0;
+				end
+				else if (cnt_s == TIMEOUT-1) begin
+					h_spi_ok <= 1'b0;
+					window_s <= 1'b0;
+				end
+				else
+					cnt_s <= cnt_s + 1;
+			end
+		end
+	
+	
+	// completion
+	always@(negedge rst_n or posedge clk)
+		if (!rst_n) begin
+			rec <= 1'b0;
+			h_t <= 32'd0;
+			h_lock <= 1'b0;
+			go_capture <= 1'b0;
+			h_link_down <= 1'b0;
+			h_down_events <= 32'd0;
+			h_why <= 4'd0;
+			why_acc <= 4'd0;
+		end
+		else begin
+			go_capture <= 1'b0;
+			why_acc <= why_acc | down_cause;
+			if (tick) begin
+				rec <= 1'b1;
+			end
+			else if (done) begin
+				rec <= 1'b0;
+				go_capture <= 1'b1;
+				h_t <= t;
+				h_lock <= lock_sync;
+				h_link_down <= link_down;
+				h_down_events <= down_events;
+				h_why <= why_acc | down_cause;
+				why_acc <= 4'd0;
 			end
 		end
 	
@@ -2877,8 +3417,10 @@ endmodule
 
 
 module console_fmt #(
-	parameter MODE_PATTERN = 1'b1
+	parameter MODE_PATTERN = 1'b1,
+	parameter STORED_PHASE = 9'd200
 )(
+	// inputs
 	input  wire	clk,
 	input  wire	rst_n,
 	input  wire	go,
@@ -2893,6 +3435,26 @@ module console_fmt #(
 	input  wire	[31:0]	pat_blocks,
 	input  wire	[31:0]	pat_errors,
 	input  wire	uart_rdy,
+	input  wire	h_spi_ok,
+	input  wire	h_link_down,
+	input  wire	[31:0]	h_down_events,
+	input  wire	[3:0]	h_why,
+	input  wire	[31:0]	h_sent,
+	input  wire	[31:0]	h_rep,
+	input  wire	[31:0]	h_skip,
+	input  wire	[31:0]	h_hw,
+	input  wire	[21:0]	h_mm,
+	input  wire	h_cfg_valid_s,
+	input  wire	[31:0]	h_frames_received,
+	input  wire	[31:0]	h_frames_crc_failed,
+	input  wire	[31:0]	h_frames_cut,
+	input  wire	[31:0]	h_frame_index_gaps,
+	input  wire	h_stepped,
+	input  wire	[15:0]	h_design,
+	input  wire	h_design_seen,
+	input  wire	[7:0]	h_flags,
+	input  wire	h_flags_seen,
+	// outputs
 	output reg	uart_start,
 	output reg	[7:0]	uart_data,
 	output reg	busy
@@ -2908,18 +3470,31 @@ module console_fmt #(
 	
 	reg [2:0] current_state, next_state;
 	
-	localparam LINE_CHAR = 8'd128;
+	localparam LINE_CHAR_1= 8'd146;
 	
-	localparam [LINE_CHAR*8-1:0] LINE = {"CMP t=", 8'h80, " link=- lock=", 8'h81, " ph=", 8'h82,
+	localparam [LINE_CHAR_1*8-1:0] LINE_1 = {"CMP t=", 8'h80, " link=- lock=", 8'h81, " ph=", 8'h82,
           "/336 eye=", 8'h83, "/", 8'h84, " mode=", 8'h89, " rx=", 8'h85, " crc=", 8'h86,
-          " sent=- rep=- skip=- gap=- down=- hw=- mm=- design=- flags=- snap=", 8'h87,
-          " *", 8'h88, 8'h0D, 8'h0A};
+          " cut=- sent=- rep=- skip=- gap=- down=- why=- hw=- mm=- design=- flags=- snap=", 8'h87,
+          " spi=- *", 8'h88, 8'h0D, 8'h0A};
+	
+	
+	localparam LINE_CHAR_0 = 8'd144;
+	
+	localparam [LINE_CHAR_0*8-1:0] LINE_0 = {"CMP t=", 8'h80, " link=", 8'h90, " lock=", 8'h81, " ph=", 8'h9c,
+          "/336 eye=- mode=", 8'h89, " rx=", 8'h9d, " crc=", 8'h9e, " cut=", 8'h91,
+          " sent=", 8'h92, " rep=", 8'h93, " skip=", 8'h94, " gap=", 8'h95, " down=", 8'h96, " why=", 8'h9f, " hw=", 8'h97, " mm=", 8'h98, " design=", 8'h99, " flags=", 8'h9a, " snap=", 8'h87,
+          " spi=", 8'h9b, " *", 8'h88, 8'h0D, 8'h0A};
 	
 	
 	reg uart_data_en, cnt0_en, cnt0_rst, cnt1_rst, cnt1_en, rst_sync;
 	reg [7:0] cnt0;
 	reg [3:0] cnt1;
 	
+	wire [7:0] LINE_CHAR;
+	wire [LINE_CHAR_1*8-1:0] LINE;
+	
+	assign LINE_CHAR = (MODE_PATTERN)? LINE_CHAR_1:LINE_CHAR_0;
+	assign LINE = (MODE_PATTERN)? LINE_1:{LINE_0, 16'd0};	// LINE_0 is 144x8 wide
 	
 	// Line-Char counter
 	always@(negedge rst_n or posedge clk)
@@ -2942,6 +3517,12 @@ module console_fmt #(
 	wire [15:0] chksum_hexc;
 	reg [1:0] uart_data_sel;
 	wire [8:0] eye_center_val, eye_width_val;
+	
+	wire [7:0] h_why_hexc;
+	wire [47:0] h_mm_hexc;
+	wire [31:0] h_design_hexc;
+	wire [15:0] h_flags_hexc;
+	
 	
 	
 	// dec-length counter
@@ -2987,19 +3568,19 @@ module console_fmt #(
 			uart_data_text_len <= 4'd0;
 		end
 		else if (uart_data_en) begin
-			if 		( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\200" )	begin
+			if 		( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\200" )	begin
 				uart_data_bin <= t;
 				uart_data_sel <= 2'd2;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\201" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\201" )	begin
 				uart_data_bin <= {31'd0, lock};
 				uart_data_sel <= 2'd2;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\202" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\202" )	begin
 				uart_data_bin <= {23'd0, phase};
 				uart_data_sel <= 2'd2;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\203" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\203" )	begin
 				if (!cdr_rdy) begin
 					uart_data_text <= "---";
 					uart_data_text_len <= 4'd3;
@@ -3010,7 +3591,7 @@ module console_fmt #(
 					uart_data_sel <= 2'd2;
 				end
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\204" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\204" )	begin
 				if (!cdr_rdy) begin
 					uart_data_text <= "---";
 					uart_data_text_len <= 4'd3;
@@ -3021,15 +3602,15 @@ module console_fmt #(
 					uart_data_sel <= 2'd2;
 				end
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\205" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\205" )	begin
 				uart_data_bin <= pat_blocks;
 				uart_data_sel <= 2'd2;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\206" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\206" )	begin
 				uart_data_bin <= pat_errors;
 				uart_data_sel <= 2'd2;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\207" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\207" )	begin
 				if (snap_ok) begin
 					uart_data_text <= "ok";
 					uart_data_text_len <= 4'd2;
@@ -3040,7 +3621,7 @@ module console_fmt #(
 				end
 				uart_data_sel <= 2'd3;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == 8'h89 )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h89 )	begin
 				if (MODE_PATTERN) begin
 					uart_data_text <= "pattern";
 					uart_data_text_len <= 4'd7;
@@ -3051,19 +3632,162 @@ module console_fmt #(
 				end
 				uart_data_sel <= 2'd3;
 			end
-			else if	( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] == "\210" )	begin
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == "\210" )	begin
 				uart_data_text <= { 40'd0, chksum_hexc };
 				uart_data_text_len <= 4'd2;
 				uart_data_sel <= 2'd3;
 			end
+			
+			// link
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h90 )	begin
+				if (h_link_down) begin
+					uart_data_text <= "down";
+					uart_data_text_len <= 4'd4;
+				end
+				else begin
+					uart_data_text <= "up";
+					uart_data_text_len <= 4'd2;
+				end
+				uart_data_sel <= 2'd3;
+			end
+			
+			
+			// rx
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9d )	begin
+				uart_data_bin <= h_frames_received;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// crc
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9e )	begin
+				uart_data_bin <= h_frames_crc_failed;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// cut
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h91 )	begin
+				uart_data_bin <= h_frames_cut;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// sent
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h92 )	begin
+				uart_data_bin <= h_sent;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// rep
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h93 )	begin
+				uart_data_bin <= h_rep;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// skip
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h94 )	begin
+				uart_data_bin <= h_skip;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// gap
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h95 )	begin
+				uart_data_bin <= h_frame_index_gaps;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// down
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h96 )	begin
+				uart_data_bin <= h_down_events;
+				uart_data_sel <= 2'd2;
+			end
+			
+			// hw
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h97 )	begin
+				uart_data_bin <= h_hw;
+				uart_data_sel <= 2'd2;
+			end
+			
+			
+			// why
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9f )	begin
+				uart_data_text <= { 48'd0, h_why_hexc };
+				uart_data_text_len <= 4'd1;
+				uart_data_sel <= 2'd3;
+			end
+			
+			// mm
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h98 )	begin
+				if (!h_cfg_valid_s) begin
+					uart_data_text <= "------";
+					uart_data_text_len <= 4'd6;
+				end
+				else begin
+					uart_data_text <= { 8'd0, h_mm_hexc };
+					uart_data_text_len <= 4'd6;
+				end
+				uart_data_sel <= 2'd3;
+			end
+			
+			// design
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h99 )	begin
+				if (!h_design_seen) begin
+					uart_data_text <= "----";
+					uart_data_text_len <= 4'd4;
+				end
+				else begin
+					uart_data_text <= { 24'd0, h_design_hexc };
+					uart_data_text_len <= 4'd4;
+				end
+				uart_data_sel <= 2'd3;
+			end
+			
+			// flags
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9a )	begin
+				if (!h_flags_seen) begin
+					uart_data_text <= "--";
+					uart_data_text_len <= 4'd2;
+				end
+				else begin
+					uart_data_text <= { 40'd0, h_flags_hexc };
+					uart_data_text_len <= 4'd2;
+				end
+				uart_data_sel <= 2'd3;
+			end
+			
+			// h_spi_ok
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9b )	begin
+				if (h_spi_ok) begin
+					uart_data_text <= "ok";
+					uart_data_text_len <= 4'd2;
+				end
+				else begin
+					uart_data_text <= "idle";
+					uart_data_text_len <= 4'd4;
+				end
+				uart_data_sel <= 2'd3;
+			end
+			
+			// ph
+			else if	( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] == 8'h9c )	begin
+				if (!h_stepped) begin
+					uart_data_text <= "---";
+					uart_data_text_len <= 4'd3;
+					uart_data_sel <= 2'd3;
+				end
+				else begin
+					uart_data_bin <= STORED_PHASE;
+					uart_data_sel <= 2'd2;
+				end
+			end
 			else
 				uart_data_sel <= 2'd1;
+			
 		end
+		
 	
 	always@(*) begin
 		case (uart_data_sel)
 			2'd0: uart_data = 8'd0;
-			2'd1: uart_data = LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8];
+			2'd1: uart_data = LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8];
 			2'd2: uart_data = uart_data_mux;
 			2'd3: uart_data = uart_data_char;
 			default: uart_data = 8'd0;
@@ -3081,7 +3805,24 @@ module console_fmt #(
 	// hexc: char-to-hex decoder
 	assign chksum_hexc[15:8] = (chksum[7:4] < 4'd10) ? 8'h30 + chksum[7:4] : 8'h37 + chksum[7:4];
 	assign chksum_hexc[7:0] = (chksum[3:0] < 4'd10) ? 8'h30 + chksum[3:0] : 8'h37 + chksum[3:0];
-
+			
+	assign h_why_hexc = (h_why[3:0] < 4'd10) ? 8'h30 + h_why[3:0] : 8'h37 + h_why[3:0];
+	
+	assign h_mm_hexc[7:0] = (h_mm[3:0] < 4'd10) ? 8'h30 + h_mm[3:0] : 8'h37 + h_mm[3:0];
+	assign h_mm_hexc[15:8] = (h_mm[7:4] < 4'd10) ? 8'h30 + h_mm[7:4] : 8'h37 + h_mm[7:4];
+	assign h_mm_hexc[23:16] = (h_mm[11:8] < 4'd10) ? 8'h30 + h_mm[11:8] : 8'h37 + h_mm[11:8];
+	assign h_mm_hexc[31:24] = (h_mm[15:12] < 4'd10) ? 8'h30 + h_mm[15:12] : 8'h37 + h_mm[15:12];
+	assign h_mm_hexc[39:32] = (h_mm[19:16] < 4'd10) ? 8'h30 + h_mm[19:16] : 8'h37 + h_mm[19:16];
+	assign h_mm_hexc[47:40] = 8'h30 + {6'd0,h_mm[21:20]};
+	
+	assign h_design_hexc[7:0] = (h_design[3:0] < 4'd10) ? 8'h30 + h_design[3:0] : 8'h37 + h_design[3:0];
+	assign h_design_hexc[15:8] = (h_design[7:4] < 4'd10) ? 8'h30 + h_design[7:4] : 8'h37 + h_design[7:4];
+	assign h_design_hexc[23:16] = (h_design[11:8] < 4'd10) ? 8'h30 + h_design[11:8] : 8'h37 + h_design[11:8];
+	assign h_design_hexc[31:24] = (h_design[15:12] < 4'd10) ? 8'h30 + h_design[15:12] : 8'h37 + h_design[15:12];
+	
+	assign h_flags_hexc[7:0] = (h_flags[3:0] < 4'd10) ? 8'h30 + h_flags[3:0] : 8'h37 + h_flags[3:0];
+	assign h_flags_hexc[15:8] = (h_flags[7:4] < 4'd10) ? 8'h30 + h_flags[7:4] : 8'h37 + h_flags[7:4];
+	
 	
 	always@(*) begin
 		case (cnt1)
@@ -3150,7 +3891,7 @@ module console_fmt #(
 			end
 			
 			GET_CHAR: begin
-				if ( LINE[LINE_CHAR*8-1 - (cnt0 * 8) -: 8] >= "\200" ) begin
+				if ( LINE[LINE_CHAR_1*8-1 - (cnt0 * 8) -: 8] >= "\200" ) begin
 					if (uart_data_sel==2'd3) begin
 						next_state = SEND_DIG;
 						cnt1_rst = 1'b1; // load cnt1

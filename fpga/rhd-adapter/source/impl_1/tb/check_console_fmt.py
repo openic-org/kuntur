@@ -38,7 +38,8 @@ def main(path):
                         mode="pattern" if mode else "frames", rx=rx, crc=crc,
                         sent=None, rep=None, skip=None, gap=None, down=None, hw=None,
                         mm=None, design=None, flags=None,
-                        snap="ok" if snap_ok else "stale")
+                        snap="ok" if snap_ok else "stale",
+                        cut=None, why=None, spi=None)   # not in the layout before T5.7
             try:
                 got = parse_line(unescape(line))
             except LineError as e:

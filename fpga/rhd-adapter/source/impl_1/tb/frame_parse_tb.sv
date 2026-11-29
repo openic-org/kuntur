@@ -37,6 +37,8 @@
 	     fields, LE) equal the payload at the strobe; strobe only on a good
 	     CRC; the outputs change only in their strobe cycle (a failed frame
 	     leaves them as they were).
+	  A8 (2026-11-26) the four counters are reset by rstb_cnt only
+	     (companion-console.md §8.10 C1): unchanged through an rstb pulse.
 	  P6 counters: frames_received (good SAMPLEs), frames_crc_failed (bad
 	     CRC or hdr_bad; any type), frames_cut (cut short by hdr_start, any
 	     type; added 2026-11-23), frame_index_gaps (good SAMPLE
@@ -118,6 +120,7 @@ module frame_parse_tb;
 	// Part A: frame_parse alone
 	// ======================================================================
 	reg rstb_a = 0;
+	reg rstb_cnt_a = 0;	// counter reset (con_rst_n, companion-console.md §8.10 C1/B), released once
 	reg [7:0] din_a = 0;
 	reg hs_a = 0;
 	wire a_hdr_bad, a_frame_end, a_crc_ok, a_is_sample;
@@ -138,7 +141,7 @@ module frame_parse_tb;
 	wire [31:0] a_frames_received, a_frames_crc_failed, a_frames_cut, a_frame_index_gaps;
 
 	frame_parse pa (
-		.rstb(rstb_a), .wclk(wclk), .din(din_a), .hdr_start(hs_a),
+		.rstb(rstb_a), .rstb_cnt(rstb_cnt_a), .wclk(wclk), .din(din_a), .hdr_start(hs_a),
 		.hdr_bad(a_hdr_bad), .frame_end(a_frame_end), .crc_ok(a_crc_ok),
 		.is_sample(a_is_sample), .frame_index(a_frame_index),
 		.buf_we(a_buf_we), .buf_waddr(a_buf_waddr), .buf_wdata(a_buf_wdata),
@@ -418,7 +421,7 @@ module frame_parse_tb;
 			n_cfg_a++;
 			for (k = 0; k < 22; k = k + 1) cr[8*k +: 8] = frm[f].by[8 + k];
 			if (a_cfg_regs !== cr) err($sformatf("P5 cfg_regs %h, expected %h (%s)", a_cfg_regs, cr, frm[f].what));
-		end else if (a_cfg_regs !== cfg_prev) err("P5 cfg_regs changed outside a cfg_strobe");
+		end else if (a_cfg_regs !== cfg_prev && rstb_a) err("P5 cfg_regs changed outside a cfg_strobe");
 		cfg_prev = a_cfg_regs;
 		check_pulse(E_STS, a_sts_strobe, f);
 		if (f >= 0) begin
@@ -433,7 +436,7 @@ module frame_parse_tb;
 				err($sformatf("P5 sts_fifo0_overflow %h (%s)", a_sts_fifo0_overflow, frm[f].what));
 		end else if (a_sts_design_id !== sd_prev || a_sts_valid !== sv_prev || a_sts_alt_cmd !== sc_prev ||
 		             a_sts_alt_answer !== sa_prev || a_sts_fifo0_overflow !== so_prev)
-			err("P5 sts_* changed outside an sts_strobe");
+			if (rstb_a) err("P5 sts_* changed outside an sts_strobe");	// a reset clears them (A8)
 		sd_prev = a_sts_design_id; sv_prev = a_sts_valid; sc_prev = a_sts_alt_cmd;
 		sa_prev = a_sts_alt_answer; so_prev = a_sts_fifo0_overflow;
 		// P6 counters, once quiet
@@ -494,7 +497,7 @@ module frame_parse_tb;
 	);
 
 	frame_parse pb (
-		.rstb(rstb_b), .wclk(wclk), .din(b_dout), .hdr_start(b_hdr_start),
+		.rstb(rstb_b), .rstb_cnt(rstb_b), .wclk(wclk), .din(b_dout), .hdr_start(b_hdr_start),
 		.hdr_bad(b_hdr_bad), .frame_end(b_frame_end), .crc_ok(b_crc_ok),
 		.is_sample(b_is_sample), .frame_index(b_frame_index),
 		.buf_we(b_buf_we), .buf_waddr(b_buf_waddr), .buf_wdata(b_buf_wdata),
@@ -736,7 +739,7 @@ module frame_parse_tb;
 		end
 
 		// ---------------- Part A ----------------
-		#(10 * T_W) rstb_a = 1;
+		#(10 * T_W) rstb_a = 1; rstb_cnt_a = 1;
 		@(negedge wclk); checks_a = 1;
 		cfg_prev = a_cfg_regs; sd_prev = a_sts_design_id; sv_prev = a_sts_valid; sc_prev = a_sts_alt_cmd;
 		sa_prev = a_sts_alt_answer; so_prev = a_sts_fifo0_overflow;
@@ -829,6 +832,23 @@ module frame_parse_tb;
 		end
 		push_gap(10); good(8'h01, 0, "A6 last");
 		drain(30);
+
+		// A8 the counters survive the block reset (rstb = cdr_rstb, a lock
+		// drop): reset by rstb_cnt only (§8.10 C1)
+		begin
+			reg [31:0] r0, f0, u0, g0;
+			r0 = a_frames_received; f0 = a_frames_crc_failed; u0 = a_frames_cut; g0 = a_frame_index_gaps;
+			@(negedge wclk) rstb_a = 0;
+			#(20 * T_W);
+			if (a_frames_received !== r0 || a_frames_crc_failed !== f0 || a_frames_cut !== u0 || a_frame_index_gaps !== g0)
+				err($sformatf("A8 counters changed by rstb: %0d %0d %0d %0d -> %0d %0d %0d %0d", r0, f0, u0, g0,
+					a_frames_received, a_frames_crc_failed, a_frames_cut, a_frame_index_gaps));
+			if (r0 == 0 || f0 == 0 || u0 == 0 || g0 == 0) err("A8 coverage: a counter still 0 before the reset");
+			@(negedge wclk) rstb_a = 1;
+			#(10 * T_W);
+			a_idx = a_idx + 5; good(8'h01, 10, "A8 SAMPLE after the reset");
+			drain(30);
+		end
 
 `ifdef FP_SAT
 		$display("A7 counters saturate (FP_SAT)");
