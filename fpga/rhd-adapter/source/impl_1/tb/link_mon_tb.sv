@@ -45,8 +45,11 @@
 	  L5 down_events = the rising edges of link_down seen since rstb_c
 	     (saturating at FFFFFFFF; it may lag the edge by 2 clk), so start-up
 	     is not an event (Q5).
-	  L6 reset values while rstb_c is low: link_down 1, down_cause 1111,
-	     down_events 0.
+	  L6 reset values while rstb_c is low: link_down 1, down_cause 1111;
+	     down_events 0 while rstb_cnt is low. down_events and its edge flop
+	     are reset by rstb_cnt only (companion-console.md §8.10 C1/E,
+	     2026-11-26): they survive rstb_c (SW2), and an SW2 press with the
+	     link up counts one event; configuration counts none.
 	  Threshold trials, each judged by the gap actually measured:
 	  T1 heartbeat gap < 47 ticks: no link-down event; > 50 ticks: exactly
 	     one. tclk alone and both clocks.
@@ -97,13 +100,14 @@ module link_mon_tb;
 
 	reg	rstb_c = 1'b0, clk = 1'b0, pll_lock_s = 1'b0, tclk = 1'b0;
 	reg	rstb_w = 1'b0, wclk = 1'b0, smp_commit = 1'b0, locked = 1'b0;
+	reg	rstb_cnt = 1'b0;	// counter reset (con_rst_n, companion-console.md §8.10 C1/E)
 	wire		link_down;
 	wire [31:0]	down_events;
 	wire [3:0]	down_cause;
 
 	`LINK_MON dut (
 		.rstb_c(rstb_c), .clk(clk), .pll_lock_s(pll_lock_s), .tclk(tclk),
-		.rstb_w(rstb_w), .wclk(wclk), .smp_commit(smp_commit), .locked(locked),
+		.rstb_w(rstb_w), .wclk(wclk), .smp_commit(smp_commit), .locked(locked), .rstb_cnt(rstb_cnt),
 		.link_down(link_down), .down_events(down_events), .down_cause(down_cause)
 	);
 
@@ -139,10 +143,12 @@ module link_mon_tb;
 
 	always @(negedge rstb_c) begin
 		hb_n = 0; hb_tl = NEVER; hb_tp = NEVER; sm_tl = NEVER; sm_tp = NEVER;
-		exp_ev = 0; rises = 0; t_rise = NEVER;
 	end
+	// down_events and its edge flop are reset by rstb_cnt only (§8.10 E): a
+	// rise of link_down at SW2 (rstb_c falling with the link up) counts
+	always @(negedge rstb_cnt) begin exp_ev = 0; rises = 0; t_rise = NEVER; end
 
-	always @(posedge link_down) if (rstb_c === 1'b1) begin
+	always @(posedge link_down) if (rstb_cnt === 1'b1) begin
 		rises++; t_rise = $realtime;
 		if (exp_ev != 32'hFFFFFFFF) exp_ev++;
 	end
@@ -161,8 +167,10 @@ module link_mon_tb;
 	int n_chk = 0;
 	always @(negedge clk) begin
 		if (rstb_c === 1'b0) begin
-			if (link_down !== 1'b1 || down_cause !== 4'hF || down_events !== 32'd0)
-				err($sformatf("L6 reset values: link_down %b, down_cause %b, down_events %h", link_down, down_cause, down_events));
+			if (link_down !== 1'b1 || down_cause !== 4'hF)
+				err($sformatf("L6 reset values: link_down %b, down_cause %b", link_down, down_cause));
+			if (rstb_cnt === 1'b0 && down_events !== 32'd0)
+				err($sformatf("L6 down_events %h while rstb_cnt = 0", down_events));
 		end
 		else begin
 			int s [4]; bit any_bad, all_good; realtime t;
@@ -225,7 +233,7 @@ module link_mon_tb;
 		rstb_c = 1'b0; rstb_w = 1'b0;
 		#(hold_us * 1000.0);
 		if (tclk_en) @(negedge tclk);
-		#1 rstb_c = 1'b1;
+		#1 rstb_c = 1'b1; rstb_cnt = 1'b1;	// rstb_cnt: released once, at the first
 		#5000 rstb_w = 1'b1;
 		#(20000 + $urandom_range(20000)) set_pll(1);
 		commits_on = 1;
@@ -390,14 +398,18 @@ module link_mon_tb;
 
 		mixed(3 * ntrial); report("mixed");
 
-		// SW2 mid event, then start-up again
+		// SW2 mid event, then start-up again: the counter survives, and SW2
+		// (or the event before it) adds at least one event
 		repeat (4) begin
+			int r0;
+			r0 = rises;
 			fork
 				begin tclk_en = 0; #($urandom_range(20000)); tclk_en = 1; end
 				begin #($urandom_range(10000)); sw2(0.5 + $urandom_range(10)); end
 			join
 			settle;
-			if (rises != 0) err($sformatf("L5 %0d link-down events counted after SW2", rises));
+			if (rises <= r0) err($sformatf("L5 SW2 with the link up counted no link-down event (%0d)", rises - r0));
+			if (down_events == 0) err("L5 down_events cleared by SW2 (rstb_c)");
 		end
 		report("SW2 mid event");
 

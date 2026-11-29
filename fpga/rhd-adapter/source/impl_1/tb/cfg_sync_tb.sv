@@ -41,6 +41,13 @@
 	     reset (R4, Q7).
 	  C4 host_write_changes and host_mismatch_regs equal the model at every
 	     falling sck edge and at the end of every phase (saturation included).
+	     host_write_changes is reset by rstb_cnt only (companion-console.md
+	     §8.10 C1, 2026-11-26): the model keeps it through rstb_s resets, so
+	     a counter cleared by rstb_s fails C4; rstb_cnt is released once.
+	     The shadow and its counter both act only from the 2nd sck edge
+	     after rstb_s rises (one registered enable for both, so a WRITE is
+	     never applied without being counted, and nothing counts while the
+	     shadow is held in reset).
 	  T  (white-box, dut.req) at most 2 req toggles since the last
 	     cfg_strobe: a reload consumes its again (Q2). 2, not 1, because the
 	     spec allows a strobe in the reload cycle to leave again set (one
@@ -92,6 +99,7 @@ module cfg_sync_tb;
 	reg		rstb_w = 1'b0, wclk = 1'b0, cfg_strobe = 1'b0;
 	reg [175:0]	cfg_regs = 176'd0;
 	reg		rstb_s = 1'b0, sck = 1'b0, cmd_strobe = 1'b0;
+	reg		rstb_cnt = 1'b0;	// counter reset (con_rst_n, companion-console.md §8.10 C1/D)
 	reg [15:0]	data_rx_q = 16'hFF00;
 	wire [175:0]	cfg_regs_s;
 	wire		cfg_valid_s;
@@ -100,7 +108,7 @@ module cfg_sync_tb;
 
 	cfg_sync dut (
 		.rstb_w(rstb_w), .wclk(wclk), .cfg_strobe(cfg_strobe), .cfg_regs(cfg_regs),
-		.rstb_s(rstb_s), .sck(sck), .data_rx_q(data_rx_q), .cmd_strobe(cmd_strobe),
+		.rstb_s(rstb_s), .rstb_cnt(rstb_cnt), .sck(sck), .data_rx_q(data_rx_q), .cmd_strobe(cmd_strobe),
 		.cfg_regs_s(cfg_regs_s), .cfg_valid_s(cfg_valid_s),
 		.host_write_changes(host_write_changes), .host_mismatch_regs(host_mismatch_regs)
 	);
@@ -143,10 +151,17 @@ module cfg_sync_tb;
 	task automatic model_reset;
 		hist.delete(); last_idx = 0; strobed = 0; st = 0; st_n = 0;
 		for (int r = 0; r < 22; r++) begin m_sh[r] = 8'd0; m_wr[r] = 1'b0; end
-		m_cnt = 32'd0; m_tog = 0;
+		m_tog = 0;
 	endtask
 
 	always @(negedge rstb_s) model_reset;
+	bit m_run = 0;			// set at the 1st sck edge after rstb_s rises (§8.10 C1/D)
+	always @(negedge rstb_s) m_run = 0;
+	always @(posedge sck) if (rstb_s) #0 m_run = 1;
+	// host_write_changes is reset by rstb_cnt only (C1): it survives rstb_s
+	always @(negedge rstb_cnt) m_cnt = 32'd0;
+	int n_kept = 0;			// resets of rstb_s with host_write_changes > 0
+	always @(negedge rstb_s) if (rstb_cnt && m_cnt > 0) n_kept++;
 
 	// T5.2 side monitor and C2 wclk stage
 	always @(posedge wclk) if (rstb_w && rstb_s) begin
@@ -171,7 +186,7 @@ module cfg_sync_tb;
 					if (st == 4) n_chain++;
 				end
 			end
-			if (cmd_strobe && data_rx_q[15:14] == 2'b10) begin
+			if (m_run && cmd_strobe && data_rx_q[15:14] == 2'b10) begin
 				int r; r = data_rx_q[13:8];
 				n_wr++;
 				if (r == 3 || r == 6) n_wr36++;
@@ -353,7 +368,7 @@ module cfg_sync_tb;
 		void'($urandom(seed));
 		$display("cfg_sync_tb: seed %0d, scale %0d", seed, scale);
 		model_reset;
-		#333; rstb_w = 1'b1; rstb_s = 1'b1;
+		#333; rstb_w = 1'b1; rstb_s = 1'b1; rstb_cnt = 1'b1;
 
 		// before any CONFIG: WRITEs come, nothing may show
 		words(300 * scale); report("before CONFIG");
@@ -417,6 +432,7 @@ module cfg_sync_tb;
 		s_mode = 2; words(500 * scale); quiet; report("quiet end");
 
 		// coverage minimums
+		if (n_kept < 3) err($sformatf("coverage: host_write_changes kept through only %0d rstb_s resets", n_kept));
 		if (n_cap < 200) err($sformatf("coverage: %0d captures", n_cap));
 		if (n_again < 50) err($sformatf("coverage: %0d again reloads", n_again));
 		if (n_chain < 50) err($sformatf("coverage: %0d C2 chains", n_chain));

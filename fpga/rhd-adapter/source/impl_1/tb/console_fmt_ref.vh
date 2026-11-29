@@ -1,5 +1,5 @@
 // console_fmt_ref.vh — the tb's own console line formatter (companion-console.md
-// §3, §8.3 F0-F4), included by console_fmt_tb.sv in the tb and in its
+// §3, §8.3 F0-F4; the bench build's line since T5.7, §8.10), included by console_fmt_tb.sv in the tb and in its
 // REF_MODEL. Byte arrays only: Icarus 12's SV strings crash on this code.
 // mkline() fills lb[0:ll-1] with one line, \r\n included.
 // mut: 0 = the spec; others = console_fmt_tb's mutants (see its header).
@@ -54,9 +54,10 @@ task mkline(input [31:0] t, input lock, input snap_ok, input rdy, input valid,
 		else begin putd(ec, mut, 0); put("/"); putd(ew, mut, 0); end
 		puts(" mode="); if (mode_pattern) puts("pattern"); else puts("frames");
 		puts(" rx="); putd(rx, mut, 0); puts(" crc="); putd(crc, mut, 0);
-		puts(" sent=- rep=- skip=- gap=- down=- hw=- mm=- design=- flags=- snap=");
+		// the bench build's line since T5.7 (§8.10): cut, why, spi print `-`
+		puts(" cut=- sent=- rep=- skip=- gap=- down=- why=- hw=- mm=- design=- flags=- snap=");
 		if (snap_ok ^ (mut == 6)) puts("ok"); else puts("stale");
-		put(" ");
+		puts(" spi=- ");
 		x = 0;
 		for (i = 0; i < ll; i = i + 1) x = x ^ lb[i];
 		if (mut == 2) x = x ^ "*";

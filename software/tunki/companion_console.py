@@ -3,11 +3,16 @@
 companion_console.py — reader for the RHD adapter's diagnostics console (O8).
 
 Spec: kuntur-notes docs/interfaces/companion-console.md (§3 line format,
-D6 `-` for fields not built, D7 `\\r\\n`). The adapter sends one ASCII line
-per second on FT2232H port 1, 115,200 8N1:
+D6 `-` for fields not built, D7 `\\r\\n`, §8.10 the T5.7 fields). The
+adapter sends one ASCII line per second on FT2232H port 1, 115,200 8N1:
 
-  CMP t=1234 link=up lock=1 ph=218/336 eye=218/156 mode=frames rx=37045123 ...
-      ... snap=ok *5A
+  CMP t=1234 link=up lock=1 ph=200/336 eye=- mode=frames rx=37045123 crc=0
+      cut=0 sent=12 ... down=1 why=0 ... flags=05 snap=ok spi=ok *26
+
+Two layouts are read: the current one (21 fields, T5.7, 2026-11-26) and the
+one before it (18 fields: no `cut`, `why`, `spi`), told apart by the field
+count, so old captures still parse; their missing fields come back as `-`.
+`format_line` writes the current layout only.
 
 This script:
   - checks every line's checksum and field order (bad lines are counted,
@@ -44,6 +49,7 @@ COUNTER_MAX = 0xFFFFFFFF
 
 NOT_BUILT = None            # D6: a `-` value
 SWEEPING = "sweeping"       # eye=---/---
+PH_UNKNOWN = "---"          # ph=---/336: T5.1 still stepping, or no capture yet (§8.10 C6)
 
 
 class LineError(ValueError):
@@ -79,8 +85,8 @@ def _hex(width, unset):
     def f(v):
         if v == unset:
             return unset
-        if len(v) != width or any(c not in "0123456789ABCDEFabcdef" for c in v):
-            raise LineError(f"bad {width}-digit hex {v!r}")
+        if len(v) != width or any(c not in "0123456789ABCDEF" for c in v):
+            raise LineError(f"bad {width}-digit uppercase hex {v!r}")   # §8.10 C6
         return int(v, 16)
     return f
 
@@ -95,6 +101,10 @@ def _ph(v):
     a, sep, b = v.partition("/")
     if not sep:
         raise LineError(f"bad ph {v!r}")
+    if a == "---":
+        if _small(b) != STEPS:
+            raise LineError(f"ph {v!r} outside 0..{STEPS - 1}/{STEPS}")
+        return PH_UNKNOWN
     p, s = _small(a), _small(b)
     if s != STEPS or p >= s:
         raise LineError(f"ph {v!r} outside 0..{STEPS - 1}/{STEPS}")
@@ -113,7 +123,7 @@ def _eye(v):
     return (c, w)
 
 
-# Fixed order (§3). Each value is parsed by its function, or is `-` (D6).
+# Fixed order (§3, §8.10). Each value is parsed by its function, or is `-` (D6).
 FIELDS = [
     ("t", _counter),
     ("link", _choice("up", "down")),
@@ -123,25 +133,39 @@ FIELDS = [
     ("mode", _choice("pattern", "frames")),
     ("rx", _counter),
     ("crc", _counter),
+    ("cut", _counter),                      # T5.7, D12
     ("sent", _counter),
     ("rep", _counter),
     ("skip", _counter),
     ("gap", _counter),
     ("down", _counter),
+    ("why", _hex(1, None)),                 # T5.7, D13: down_cause over the second
     ("hw", _counter),
     ("mm", _hex(6, "------")),
     ("design", _hex(4, "----")),
-    ("flags", _hex(2, None)),
+    ("flags", _hex(2, "--")),               # `--` until the first SAMPLE (D15)
     ("snap", _choice("ok", "stale")),
+    ("spi", _choice("ok", "idle")),         # T5.7, D11: the SCLK snapshot
 ]
 FIELD_NAMES = [k for k, _ in FIELDS]
 
+# The layout before T5.7 (2026-11-26): no cut, why, spi; flags never `--`.
+FIELDS_V1 = [(k, _hex(2, None) if k == "flags" else fn)
+             for k, fn in FIELDS if k not in ("cut", "why", "spi")]
 
-def parse_line(line: str) -> dict:
+# down_cause bits (lvds-tunnel.md §9.6 T5.6), for `why`
+WHY_BITS = ((0, "heartbeat"), (1, "pll_lock low"), (2, "frame_rx not locked"),
+            (3, "no SAMPLE for 1 ms"))
+
+
+def parse_line(line: str, legacy_ok: bool = True) -> dict:
     """Parse one console line (with or without its `\\r\\n`) into a dict.
 
     `-` values become None (D6). `eye` is (centre, width), "sweeping", or
-    (0, 0) after a sweep that gave up. Raises LineError on any defect.
+    (0, 0) after a sweep that gave up. The dict always has every current
+    field; a line in the layout before T5.7 (accepted unless legacy_ok is
+    False) has `cut`, `why` and `spi` as None. Raises LineError on any
+    defect.
     """
     if line.endswith("\r\n"):
         line = line[:-2]
@@ -163,10 +187,14 @@ def parse_line(line: str) -> dict:
     if got != want:
         raise LineError(f"checksum {cks}, computed {got:02X}")
     tokens = body[4:-1].split(" ")
-    if len(tokens) != len(FIELDS):
+    if len(tokens) == len(FIELDS):
+        layout = FIELDS
+    elif legacy_ok and len(tokens) == len(FIELDS_V1):
+        layout = FIELDS_V1
+    else:
         raise LineError(f"{len(tokens)} fields, expected {len(FIELDS)}")
-    out = {}
-    for tok, (name, fn) in zip(tokens, FIELDS):
+    out = {k: NOT_BUILT for k in FIELD_NAMES}
+    for tok, (name, fn) in zip(tokens, layout):
         key, eq, val = tok.partition("=")
         if key != name or not eq:
             raise LineError(f"field {tok!r} where {name}= expected")
@@ -191,7 +219,9 @@ def format_line(fields: dict) -> str:
         if name == "design":
             return v if isinstance(v, str) else f"{v:04X}"
         if name == "flags":
-            return f"{v:02X}"
+            return v if isinstance(v, str) else f"{v:02X}"
+        if name == "why":
+            return f"{v:X}"
         return str(v)
     body = "CMP " + " ".join(f"{n}={enc(n, fields.get(n))}" for n in FIELD_NAMES) + " "
     return f"{body}*{checksum(body):02X}\r\n"
@@ -208,7 +238,7 @@ def describe_changes(prev, cur):
             return msgs
         if cur["t"] > prev["t"] + 1:
             msgs.append(f"{cur['t'] - prev['t'] - 1} line(s) missing")
-    for k in ("lock", "link", "snap", "mode"):
+    for k in ("lock", "link", "snap", "spi", "mode"):
         if cur[k] != prev[k]:
             msgs.append(f"{k} {prev[k]} -> {cur[k]}")
     if cur["eye"] != prev["eye"]:
@@ -221,17 +251,32 @@ def describe_changes(prev, cur):
             c, w = e
             ok = "ok" if w >= EYE_MIN else f"BELOW G5 minimum {EYE_MIN}"
             msgs.append(f"eye centre {c}, width {w} steps ({w * 78.4 / 1000:.1f} ns, {ok})")
+    # down and why are supervisor fields, always current
+    if cur["why"]:
+        names = ", ".join(n for b, n in WHY_BITS if cur["why"] >> b & 1)
+        msgs.append(f"link down this second ({names})")
+    if prev["down"] is not None and cur["down"] is not None and cur["down"] > prev["down"]:
+        msgs.append(f"down +{cur['down'] - prev['down']} (now {cur['down']})")
+    # wclk counters are fresh with snap=ok, SCLK ones with spi=ok (a line in
+    # the old layout has no spi: snap stood for both)
+    spi_ok = cur["spi"] == "ok" if cur["spi"] is not None else cur["snap"] == "ok"
+    for k, fresh in (("crc", cur["snap"] == "ok"), ("cut", cur["snap"] == "ok"),
+                     ("gap", cur["snap"] == "ok"), ("sent", spi_ok), ("rep", spi_ok),
+                     ("skip", spi_ok), ("hw", spi_ok)):
+        a, b = prev[k], cur[k]
+        if fresh and a is not None and b is not None and b > a:
+            msgs.append(f"{k} +{b - a} (now {b})")
     if cur["snap"] == "ok":
-        for k in ("crc", "sent", "rep", "skip", "gap", "down", "hw"):
-            a, b = prev[k], cur[k]
-            if a is not None and b is not None and b > a:
-                msgs.append(f"{k} +{b - a} (now {b})")
         if (prev["rx"] is not None and cur["rx"] == prev["rx"]
-                and cur["eye"] not in (SWEEPING, (0, 0))):
+                and cur["eye"] not in (SWEEPING, (0, 0)) and cur["link"] != "down"):
             msgs.append("rx not moving")
-        for k in ("mm", "design", "flags"):
+        for k in ("design", "flags"):
             if cur[k] != prev[k] and prev[k] is not None:
                 msgs.append(f"{k} {prev[k]} -> {cur[k]}")
+    if spi_ok and cur["mm"] != prev["mm"] and prev["mm"] is not None:
+        mm = cur["mm"] if isinstance(cur["mm"], str) else f"{cur['mm']:06X}"
+        msgs.append(f"mm {prev['mm'] if isinstance(prev['mm'], str) else format(prev['mm'], '06X')} -> {mm}")
+    if cur["snap"] == "ok":
         for k in FIELD_NAMES:
             if cur[k] == COUNTER_MAX and prev[k] != COUNTER_MAX:
                 msgs.append(f"{k} saturated")

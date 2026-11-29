@@ -18,7 +18,7 @@
 //
 //	Checks
 //	  1. F0/F1/F3/F4 every line byte for byte against the tb's own
-//	     formatter: the §8.3 test vector (144 bytes, *5F); every decimal
+//	     formatter: the §8.3 test vector (since T5.7 162 bytes, *01); every decimal
 //	     digit-count boundary in t, rx, crc (0, 10^k - 1, 10^k, FFFFFFFF);
 //	     phase 0/335; the three eye cases (rdy 0 with valid 0 and 1; rdy 1
 //	     valid 0; both 1, centre 0..335, width 0..336); lock 0/1; snap
@@ -40,6 +40,8 @@
 //
 //	Plusargs: +seed=<n>, +out=<path>.
 //	Defines: +define+MODE_FRAMES builds with MODE_PATTERN = 0 (mode=frames).
+//	  Since T5.7 the frames line has its own fields and is checked by
+//	  console_frames_tb.sv; this tb checks the bench build (MODE_PATTERN = 1).
 //	  +define+REF_MODEL replaces the DUT by a model; +define+MUT=<k> breaks
 //	  it (with REF_MODEL), each must FAIL:
 //	    1 digits least significant first; 2 checksum includes '*';
@@ -290,10 +292,11 @@ module console_fmt_tb;
 		send_line(0);
 `ifndef MODE_FRAMES
 		// independent of console_fmt_ref.vh: the bytes from format_line()
-		if (gl != 144 || gb[0] != "C" || gb[6] != "1" || gb[7] != "0" || gb[138] != " " ||
-				gb[139] != "*" || gb[140] != "5" || gb[141] != "F" || gb[142] != 8'h0D || gb[143] != 8'h0A)
-			fail("s8.3 test vector (144 bytes, *5F)");
-		else $display("      s8.3 test vector: 144 bytes, *5F");
+		// (the T5.7 bench line, §8.10: 162 bytes, *01; was 144 bytes, *5F)
+		if (gl != 162 || gb[0] != "C" || gb[6] != "1" || gb[7] != "0" || gb[156] != " " ||
+				gb[157] != "*" || gb[158] != "0" || gb[159] != "1" || gb[160] != 8'h0D || gb[161] != 8'h0A)
+			fail("s8.3 test vector (162 bytes, *01)");
+		else $display("      s8.3 test vector: 162 bytes, *01");
 `endif
 
 		// ---- 1. digit-count boundaries ------------------------------------

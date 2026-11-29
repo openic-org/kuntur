@@ -52,7 +52,9 @@
 	  D2 decision: the outcome at each frame_start is one the rules above
 	     allow for some entry the reader may have seen (W_VIS).
 	  D3 rd_valid: as decided, through the frame; 0 while link_down (R5).
-	  D4 counters: slip_repeat exact, slip_skip within the bounds of D2,
+	  D4 counters (reset by rstb_cnt only, §8.10 C1; P8 checks they survive
+	     rstb_s, with sck running while it is held): slip_repeat exact,
+	     slip_skip within the bounds of D2,
 	     frames_sentinel_served + 1 per Intan frame with any read rd_valid 0
 	     (Q5); saturating (+define+TB_SAT deposits values near 2^32 into the
 	     DUT's registers of those names).
@@ -119,6 +121,7 @@ module triple_buffer_tb;
 	real t_wh = 1.0e9 / (379.5 * 25000.0) / 2.0;
 	real ppm = 0.0;
 	reg wclk = 0, sck = 0;
+	reg rstb_cnt = 0;		// counter reset (con_rst_n, companion-console.md §8.10 C1/C), released once
 	always #(t_wh) wclk = ~wclk;
 	task automatic set_ppm(input real p);	// > 0: Kuntur fast (skips), < 0: slow (repeats)
 		ppm = p; t_wh = t_w0 / (1.0 + p * 1.0e-6) / 2.0;
@@ -142,7 +145,7 @@ module triple_buffer_tb;
 		.rstb_w(rstb_w), .wclk(wclk),
 		.buf_we(buf_we), .buf_waddr(buf_waddr), .buf_wdata(buf_wdata),
 		.smp_commit(smp_commit), .smp_invalid(smp_invalid), .smp_index(smp_index), .smp_flags(smp_flags),
-		.rstb_s(rstb_s), .sck(sck), .frame_start(frame_start), .rd_slot(rd_slot), .link_down(link_down),
+		.rstb_s(rstb_s), .rstb_cnt(rstb_cnt), .sck(sck), .frame_start(frame_start), .rd_slot(rd_slot), .link_down(link_down),
 		.rd_a0(rd_a0), .rd_b0(rd_b0), .rd_a1(rd_a1), .rd_b1(rd_b1), .rd_valid(rd_valid),
 		.serve_index(serve_index), .serve_flags(serve_flags),
 		.slip_repeat(slip_repeat), .slip_skip(slip_skip), .frames_sentinel_served(frames_sentinel_served)
@@ -436,6 +439,7 @@ module triple_buffer_tb;
 
 		// P0 resets released in random order; RHX streams before Kuntur sends
 		#($urandom_range(100, 3000));
+		rstb_cnt = 1;
 		if ($urandom_range(0, 1)) begin rstb_w = 1; #($urandom_range(10, 3000)); rstb_s = 1; end
 		else begin rstb_s = 1; #($urandom_range(10, 3000)); rstb_w = 1; end
 		checking = 1; sn_hi = 1;	// the words before the first frame_start may count as one
@@ -496,9 +500,21 @@ module triple_buffer_tb;
 		// P8 rst_n_emu while RHX is stopped
 		mark; frames(3);
 		rd_pause = 1; wait (rd_paused);
-		#(3000.0); rstb_s = 0; #(500.0); rstb_s = 1;
+		// the counters are reset by rstb_cnt only (§8.10 C1): they keep their
+		// values through rstb_s, also with sck running while it is held (RHX
+		// still clocking during an SW2 press): no count while in reset
+		#(3000.0);
+		r0_rep = slip_repeat; r0_skip = slip_skip; r0_sent = frames_sentinel_served;
+		rstb_s = 0;
+		repeat (400) begin #(20.0) sck = 1; #(20.0) sck = 0; end
+		if (slip_repeat != r0_rep || slip_skip != r0_skip || frames_sentinel_served != r0_sent)
+			err($sformatf("P8 counters changed while rstb_s was held with sck running: repeat %0d->%0d skip %0d->%0d sentinel %0d->%0d",
+				r0_rep, slip_repeat, r0_skip, slip_skip, r0_sent, frames_sentinel_served));
+		if (frames_sentinel_served == 0) err("P8 coverage: no sentinel count to keep");
+		#(500.0); rstb_s = 1;
 		lo = 0; hi = ev_t.size(); hv = 0; rep = 0; skip_free = 1; cur_open = 0;
-		e_rep = 0; s_lo = 0; s_hi = 0; sn_lo = 0; sn_hi = 1;
+		e_rep = slip_repeat; s_lo = slip_skip; s_hi = slip_skip;
+		sn_lo = frames_sentinel_served; sn_hi = frames_sentinel_served + 1;
 		#(80000.0); rd_pause = 0;
 		frames(8);
 		$display("%t P8 rst_n_emu: repeat %0d skip %0d sentinel frames %0d", $realtime, slip_repeat, slip_skip, frames_sentinel_served);
