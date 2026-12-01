@@ -83,7 +83,7 @@
 //	Plusargs: +seed=<n>, +out=<path> (default console_frames_lines.txt).
 //
 //	Run (from this directory):
-//	  tr '\r' '\n' < ../intan_rec_adapter.v | awk '/^module (console|console_por|console_timer|console_snap|console_shadow|console_shadow_s|console_fmt|bin2dec|console_uart)[ #(]/,/^endmodule/' > /tmp/conf_rtl.v
+//	  tr -d '\r' < ../intan_rec_adapter.v | awk '/^module (console|console_por|console_timer|console_snap|console_shadow|console_shadow_s|console_fmt|bin2dec|console_uart)[ #(]/,/^endmodule/' > /tmp/conf_rtl.v
 //	  iverilog -g2012 -o conf.vvp console_frames_tb.sv /tmp/conf_rtl.v && vvp conf.vvp && python3 check_console_frames.py console_frames_lines.txt
 //	Expected: "console_frames_tb: ALL PASS" and "check_console_frames: ALL PASS".
 //

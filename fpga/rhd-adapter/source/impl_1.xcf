@@ -46,6 +46,6 @@
 	<CableOptions>
 		<CableName>USB2</CableName>
 		<PortAdd>FTUSB-1</PortAdd>
-		<USBID>Lattice CrossLink-NX Eval Board A Location 1101 Serial FT6WVUEHA</USBID>
+		<USBID>Lattice CrossLink-NX Eval Board A Location 1161 Serial FT6WVUEHA</USBID>
 	</CableOptions>
 </ispXCF>
