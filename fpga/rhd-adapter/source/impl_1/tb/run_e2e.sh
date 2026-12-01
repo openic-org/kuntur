@@ -1,7 +1,8 @@
 #!/bin/sh
 # tunnel_e2e_tb: compile both tops into their own libraries and run.
 #   run_e2e.sh a [plusargs...]     stage A (Kuntur variant 3, cdr)
-#   run_e2e.sh b [plusargs...]     stage B (Kuntur variant 2, frames, T5)
+#   run_e2e.sh b [plusargs...]     stage B (Kuntur variant 2, frames, T5);
+#                                  then check_e2e_console.py on its record (B8)
 # Works in $E2E_DIR (default: a new temporary directory). ADAPTER_RTL=<file>
 # compiles another copy of intan_rec_adapter.v (its includes resolve through
 # +incdir, so the copy may live anywhere).
@@ -25,3 +26,7 @@ $Q/vlog -quiet -sv -work kun +incdir+$K +incdir+$K/afe/rhd2164 +incdir+$K/app \
 $Q/vlog -quiet -work adp +incdir+$A +incdir+$K/afe/rhd2164 "+define+KUNTUR_VARIANT=$V" $HERE/adapter_prims_sim.v ${ADAPTER_RTL:-$A/intan_rec_adapter.v}
 $Q/vlog -quiet -sv -work work $K/tb/rhd2164_bfm.v $HERE/intan_master_bfm.v $HERE/tunnel_e2e_tb.sv
 $Q/vsim -c -quiet -L kun -L adp tunnel_e2e_cfg $PA "$@" -do "run -all; quit -f" | grep -v "^# \(Loading\|//\)"
+# stage B: the console lines against the tb's record (B8)
+if [ "$STAGE" = b ]; then
+	python3 "$HERE/check_e2e_console.py" e2e_console.txt
+fi

@@ -69,11 +69,41 @@
 //	      (lvds-tunnel.md §6.4: ECLKSYNC.STOP = gddr_stop || !lock_sync).
 //	      The blocks on rst_n_w run through a lock drop (system-startup.md
 //	      G9), so a runt wclk would corrupt them.
+//	  B8  (added 2026-11-30) the console, companion-console.md §8.10
+//	      Testbenches: DIV overridden to 20 ms "seconds" (TIMEOUT to 2 ms,
+//	      so a line still ends before the next tick), con_tx decoded
+//	      (8N1, 104 clkin per bit) and every line checked against the
+//	      tb's own record of what happened, by check_e2e_console.py (the
+//	      Tunki parser, layout after T5.7). The tb writes that record,
+//	      +con_out=<path> (default e2e_console.txt): frames as they left
+//	      Kuntur (tag, flags; CONFIG bytes; STATUS design_id; whether the
+//	      adapter's frame_rx was locked then, as B7), the injected
+//	      errors, the link events, the host's WRITEs, every judged sweep
+//	      (its tag, or the time of its first sentinel), and each line
+//	      with the times of its snap_req toggle and its go (probes in the
+//	      console wrapper). The checks are listed in the script's header.
+//	      Each event starts 5 ms into a console second of its own, so a
+//	      line's window holds one event at most (con_align).
+//	      Validated 2026-11-30 on the RTL of kuntur db7878d: passes, seeds
+//	      1, 7, 42, 1234, +ippm 2000, -2000, 500, keep_phase 0 and 1 (11
+//	      lines; quiet seconds exact: rx +500, rep or skip +1). These
+//	      12 mutants of scratch copies each FAIL check_e2e_console.py (the
+//	      tb's own B1-B7 pass on all of them):
+//	        rx on frame_parse's block reset     down_events on the level
+//	        triple_buffer counters on cdr_rstb  crc and cut swapped at console
+//	        hw on cdr_rstb                      mm with register 3
+//	        why not ORed over the second        skip of every entry
+//	        spi stuck idle                      hw of every WRITE
+//	        sent on every sck edge              rx of every frame type
+//	      Not caught here, by design: a counter on rst_n_w or rst_n_emu
+//	      (no SW2 press in this scenario; the block tbs and the bench
+//	      cover it).
 //	  Scenario: power-up; scan; stream; 1 bit-error frame; 8 consecutive
 //	  bit-error frames (unlock and re-hunt at the same phase, R1); cable
 //	  out 200 us; Kuntur rstb 100 us; PLL lock low 2 us with TUN_CLK
 //	  running (2026-11-26: the lock drop that leaves ECLK running, W1);
-//	  stream to the end.
+//	  stream; (B8) RHX rewrites registers 3, 5 and 10 with new values
+//	  (hw, mm); stream 3 console seconds with nothing done to the link.
 //
 //	Plusargs
 //	  +stageb           stage B (else A)
@@ -87,6 +117,7 @@
 //	                    loss: unknown on the real part, run both)
 //	  +seed=<n>
 //	  +periods=<n>      streaming periods per step (default 400)
+//	  +con_out=<path>   B8 record (default e2e_console.txt)
 //
 //	Run (QuestaSim from Radiant; the two tops `include the same common
 //	modules, so each goes into its own library; instances resolve in their
@@ -197,6 +228,11 @@ module tunnel_e2e_tb;
 	);
 	// Stage A only: the bench build's sweep, shortened (cdr_tb does the same)
 	defparam adp.cdr0.checker0.NB_ERRORS = 16'd20;
+	// B8: 20 ms console "seconds" (the build has 1 s, 10 ms). A frames-build
+	// line here is <= ~160 bytes = 13.9 ms, + TIMEOUT < DIV.
+	localparam integer CON_DIV = 240000;
+	defparam adp.console0.DIV = CON_DIV;
+	defparam adp.console0.TIMEOUT = 24'd24000;
 
 	// ---------------------------------------------------------------- host
 	intan_master_bfm #(.FS(25000.0)) host (
@@ -222,8 +258,10 @@ module tunnel_e2e_tb;
 	event sample_payload;					// a SAMPLE's payload starts (B5)
 	reg [31:0] ksh = 32'd0;
 	integer kst = 0, kn = 0, klen = 0;
-	reg [7:0] ktype, kb0;
+	reg [7:0] ktype, kb0, kflags;
 	reg [8:0] ktag;
+	reg [15:0] kdesign;
+	integer cfd = 0;						// B8 record (stage B)
 	wire [7:0] kbyte = kun.tun_data_8b;
 	always @(posedge kun.wclk) if (stageb) begin
 		case (kst)
@@ -233,6 +271,7 @@ module tunnel_e2e_tb;
 			end
 			1: begin						// header, 8 bytes
 				if (kn == 0) ktype = kbyte;
+				if (kn == 1) kflags = kbyte;
 				if (kn == 6) klen = kbyte;
 				if (kn == 7) begin
 					klen = klen + 256 * kbyte;
@@ -245,6 +284,8 @@ module tunnel_e2e_tb;
 				if (ktype == 8'h01 && kn == 0) kb0 = kbyte;
 				if (ktype == 8'h01 && kn == 1) ktag = {kbyte[0], kb0};
 				if (ktype == 8'h02 && kn < 22) cfg_rx[kn] = kbyte;
+				if (ktype == 8'h03 && kn == 0) kdesign[7:0] = kbyte;
+				if (ktype == 8'h03 && kn == 1) kdesign[15:8] = kbyte;
 				kn = kn + 1;
 				if (kn == klen) begin kst = 3; kn = 0; end
 			end
@@ -255,6 +296,8 @@ module tunnel_e2e_tb;
 						s_tag[ns % NS] = ktag;
 						s_end[ns % NS] = $realtime;
 						ns = ns + 1;
+						if (cfd) $fdisplay(cfd, "S %0.3f %0d %0d %0d", $realtime, ktag, kflags,
+							adp.frame_rx_0.locked === 1'b1);
 					end
 					else if (ktype == 8'h02) begin
 						for (int r = 0; r < 22; r++) cfg_now[r] = cfg_rx[r];
@@ -264,6 +307,15 @@ module tunnel_e2e_tb;
 							cfg_end = $realtime;
 							ncd = ncd + 1;
 						end
+						if (cfd) begin
+							$fwrite(cfd, "C %0.3f %0d", $realtime, adp.frame_rx_0.locked === 1'b1);
+							for (int r = 0; r < 22; r++) $fwrite(cfd, " %0d", cfg_rx[r]);
+							$fwrite(cfd, "\n");
+						end
+					end
+					else if (ktype == 8'h03) begin
+						if (cfd) $fdisplay(cfd, "T %0.3f %0d %0d", $realtime,
+							adp.frame_rx_0.locked === 1'b1, kdesign);
 					end
 					kst = 0; ksh = 32'd0;
 				end
@@ -314,6 +366,7 @@ module tunnel_e2e_tb;
 	bit sw_sent = 0;						// switched to the sentinel in this sweep
 	bit sw_bad = 0;
 	realtime sw_t0;
+	realtime sw_tfirst;						// B8: the first sentinel word's command time
 	integer last_tag = -1;					// tag of the last valid sweep
 	bit sent_since = 0;						// a sentinel sweep since last_tag
 	integer n_sweeps = 0, n_sent_sweeps = 0, n_repeat = 0, n_skip = 0, n_gap = 0;
@@ -355,6 +408,7 @@ module tunnel_e2e_tb;
 						fail($sformatf("B6: CONVERT(%0d) word %0d = %h while TUN_CLK is stopped", c, k, w[k]));
 				end
 				if (sent) begin
+					if (sw_tag != -2 && !sw_sent) sw_tfirst = tc;
 					if (sw_tag >= 0) sw_sent = 1;			// R5: valid -> sentinel, mid sweep
 					else sw_tag = -2;
 					continue;
@@ -385,6 +439,10 @@ module tunnel_e2e_tb;
 		integer i_new, i_old, d;
 		begin
 			n_sweeps = n_sweeps + 1;
+			if (cfd) begin
+				if (sw_tag == -2 || sw_sent) $fdisplay(cfd, "X %0.3f %0.3f", sw_t0, sw_tfirst);
+				else $fdisplay(cfd, "V %0.3f %0d", sw_t0, sw_tag);
+			end
 			if (sw_tag == -2 || sw_sent) begin
 				n_sent_sweeps = n_sent_sweeps + 1;
 				sent_since = 1;
@@ -512,9 +570,11 @@ module tunnel_e2e_tb;
 	// inject a bit-error window into the next n SAMPLEs' payloads (B5)
 	task automatic inject_frames(input integer n);
 		integer i;
+		realtime t0;
 		for (i = 0; i < n; i = i + 1) begin
 			@(sample_payload);
 			#2000.0;					// well inside the 256-byte payload (~27 us)
+			if (i == 0) t0 = $realtime;
 			inj = 1'b1;
 			#40.0;
 			inj = 1'b0;
@@ -522,7 +582,9 @@ module tunnel_e2e_tb;
 			// the tag of the SAMPLE just hit: the payload's own, decoded at its end
 			@(posedge kun.wclk iff kst == 3);
 			if (n_lost < 16) begin lost_tag[n_lost] = ktag; lost_t[n_lost] = $realtime; n_lost = n_lost + 1; end
+			if (cfd) $fdisplay(cfd, "I %0.3f %0d", $realtime, ktag);
 		end
+		if (cfd) $fdisplay(cfd, "E inj%0d %0.3f %0.3f", n, t0, $realtime);
 	endtask
 
 	task automatic cable_out(input real us);
@@ -533,6 +595,7 @@ module tunnel_e2e_tb;
 		cable = 1'b1;
 		down_to = $realtime;
 		mark_event();
+		if (cfd) $fdisplay(cfd, "E cable %0.3f %0.3f", down_from, down_to);
 	endtask
 
 	task automatic kuntur_reset(input real us);
@@ -543,17 +606,71 @@ module tunnel_e2e_tb;
 		k_rstb = 1'b1;
 		down_to = $realtime;
 		mark_event();
+		if (cfd) $fdisplay(cfd, "E kreset %0.3f %0.3f", down_from - 1000.0, down_to);
 	endtask
 
 	// a lock drop with TUN_CLK (and so ECLK) running: jitter, or a PLL
 	// that keeps running without its reference (W1, B7)
 	task automatic pll_unlock(input real us);
+		realtime t0;
 		mark_event();
+		t0 = $realtime;
 		adp.pllcdr.unlock = 1'b1;
 		#(us * 1000.0);
 		adp.pllcdr.unlock = 1'b0;
 		mark_event();
+		if (cfd) $fdisplay(cfd, "E unlock %0.3f %0.3f", t0, $realtime);
 	endtask
+
+	// B8: the host's WRITEs to registers 0..21, as sent (the BFM's own
+	// record of the finished word)
+	always @(host.word_done)
+		if (cfd && host.done_cmd[15:14] == 2'b10 && host.done_cmd[13:8] <= 21)
+			$fdisplay(cfd, "W %0.3f %0d %0d", $realtime, host.done_cmd[13:8], host.done_cmd[7:0]);
+
+	// ---------------------------------------------------------------- console (B8)
+	// con_tx, 8N1 at 104 clkin per bit, decoded at the bit centres; a line
+	// ends at \n. Each line is written with the time of the snap_req
+	// toggle (the tick) and of go (the capture complete) before it.
+	localparam real CON_BIT = 104 * 2.0 * TH12;
+	realtime con_req = 0.0, con_go = 0.0, l_req, l_go;
+	integer n_con = 0, con_n = 0;
+	reg [7:0] con_b;
+	reg [7:0] con_line [0:511];
+	integer n_tick = 0;
+	always @(adp.console0.snap_req) if ($realtime > 0.0) begin con_req = $realtime; n_tick = n_tick + 1; end
+	// stream to 5 ms after the next console tick
+	task automatic con_align;
+		integer n0;
+		n0 = n_tick;
+		while (n_tick == n0) stream(1);
+		stream(125);
+	endtask
+	always @(posedge adp.console0.go) con_go = $realtime;
+	always begin
+		@(negedge con_tx);
+		if (con_n == 0) begin l_req = con_req; l_go = con_go; end
+		#(1.5 * CON_BIT);
+		for (int i = 0; i < 8; i++) begin
+			con_b[i] = con_tx;
+			#(CON_BIT);
+		end
+		if (con_tx !== 1'b1) fail("B8: con_tx stop bit not 1");
+		if (con_n < 512) con_line[con_n] = con_b;
+		con_n = con_n + 1;
+		if (con_b == 8'h0A) begin
+			n_con = n_con + 1;
+			if (cfd) begin
+				$fwrite(cfd, "L %0d %0.3f %0.3f ", n_con, l_req, l_go);
+				for (int i = 0; i < con_n && i < 512; i++)
+					if (con_line[i] == 8'h0D) $fwrite(cfd, "\\r");
+					else if (con_line[i] == 8'h0A) $fwrite(cfd, "\\n");
+					else $fwrite(cfd, "%c", con_line[i]);
+				$fwrite(cfd, "\n");
+			end
+			con_n = 0;
+		end
+	end
 
 	// W1: wclk stops cleanly
 	realtime w1_wt = -1.0, w1_et = -1.0e9;
@@ -630,6 +747,7 @@ module tunnel_e2e_tb;
 			host.run_periods(1);				// the word in flight was sampled at the old delay
 			n_rom_bad = 0; n_wr_bad = 0;			// judged from here on (A3)
 			judge = 1'b1;
+			if (cfd) $fdisplay(cfd, "J %0.3f", $realtime);
 			// the wire decoder against what the chips were sent (stage B)
 			if (stageb) begin
 				integer bad;
@@ -662,6 +780,13 @@ module tunnel_e2e_tb;
 		// the host's register values (RHX's; only their echo is checked here)
 		for (int r = 0; r <= 21; r++) host.host_regs[r] = 8'h40 + r;
 		host.build_lists();
+		if (stageb) begin
+			string fn;
+			if (!$value$plusargs("con_out=%s", fn)) fn = "e2e_console.txt";
+			cfd = $fopen(fn, "w");
+			if (!cfd) fail($sformatf("B8: cannot open %s", fn));
+			$fdisplay(cfd, "# tunnel_e2e_tb B8 record: ippm %0.0f seed %0d DIV %0d", ippm, seed, CON_DIV);
+		end
 
 		$display("tunnel_e2e_tb: stage %0s, Intan %0.0f ppm, d_data %0.0f d_clk %0.0f ins %0.0f ps, jitter ±%0.0f, win %0.0f ps, keep_phase %0d, seed %0d",
 			stageb ? "B (frames, T5)" : "A (K4.2 pattern, cdr)", ippm, d_data, d_clk, ins, jit, win, keep_phase, seed);
@@ -720,16 +845,30 @@ module tunnel_e2e_tb;
 			delay_scan();
 			stream(periods);
 			$display("      B: %0d SAMPLEs and %0d CONFIGs left Kuntur, %0d sweeps answered", ns, nc, n_sweeps);
+			// Each event starts 5 ms into a console second of its own (B8),
+			// so every line's window holds one event at most.
 			// B5: one lost frame
-			fork inject_frames(1); stream(100); join
+			con_align(); fork inject_frames(1); stream(100); join
 			// B5/R1: 8 consecutive lost frames: unlock, re-hunt at the same phase
-			fork inject_frames(8); stream(300); join
+			con_align(); fork inject_frames(8); stream(300); join
 			// B6
-			fork cable_out(200.0); stream(300); join
-			fork kuntur_reset(100.0); stream(400); join
-			fork pll_unlock(2.0); stream(300); join
+			con_align(); fork cable_out(200.0); stream(300); join
+			con_align(); fork kuntur_reset(100.0); stream(400); join
+			con_align(); fork pll_unlock(2.0); stream(300); join
 			if (n_divrst == 0) fail("W1: no DIVRST seen");
 			stream(periods);
+			con_align();
+			// B8: RHX rewrites three registers with new values. 3 is written
+			// every period (aux1) and never shows in mm; 5 takes Kuntur's
+			// value (its mm bit clears); 10 stays different but changes.
+			host.host_regs[3] = host.host_regs[3] ^ 8'h01;
+			host.host_regs[5] = cfg_dl[5];
+			host.host_regs[10] = host.host_regs[10] ^ 8'h01;
+			host.build_lists();
+			if (cfd) $fdisplay(cfd, "H %0.3f", $realtime);
+			// B8: three console seconds with nothing done to the link
+			stream(3 * CON_DIV / 480);			// periods: 40 us = 480 clkin
+			if (cfd) $fdisplay(cfd, "Z %0.3f", $realtime);
 			$display("      B: sweeps %0d (sentinel %0d), repeats %0d, skips %0d, gaps after a sentinel %0d",
 				n_sweeps, n_sent_sweeps, n_repeat, n_skip, n_gap);
 			$display("      B: expected slips at %0.0f ppm over %0.1f ms: about %0.1f",
@@ -747,6 +886,7 @@ module tunnel_e2e_tb;
 				$display("      B: READ(0..21) judged against a delivered CONFIG: %0d, %0d of them during link events (%0d CONFIGs, %0d deliverable)", n_reg_cfg, n_reg_ev, nc, ncd);
 		end
 
+		if (cfd) $fclose(cfd);
 		$display("%s", (fails == 0) ? "tunnel_e2e_tb: ALL PASS" : $sformatf("tunnel_e2e_tb: %0d FAIL", fails));
 		$finish;
 	end
@@ -755,6 +895,7 @@ module tunnel_e2e_tb;
 	initial begin
 		#400.0e6;
 		fail("timeout");
+		if (cfd) $fclose(cfd);
 		$display("tunnel_e2e_tb: %0d FAIL", fails);
 		$finish;
 	end
