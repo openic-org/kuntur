@@ -4,6 +4,9 @@
 #   FRX_DIR=<dir>   work directory (default /tmp/frame_rx_tb)
 set -e
 TB=$(cd "$(dirname "$0")" && pwd)
+# Lattice's gddr_sync.v is not in the repo (Lattice case C245033)
+"$TB/../../../../scripts/fetch_lattice_ip.py" --quiet ||
+	{ echo "fetch_lattice_ip.py failed: no gddr_sync.v to compile" >&2; exit 1; }
 IMPL=$(dirname "$TB")
 SRC=${FRX_SRC:-$IMPL/intan_rec_adapter.v}
 DIR=${FRX_DIR:-/tmp/frame_rx_tb}

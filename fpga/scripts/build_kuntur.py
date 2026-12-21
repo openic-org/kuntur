@@ -37,8 +37,8 @@ Usage, from anywhere:
   build_kuntur.py --project DIR         a copy of the project instead
 
 Exit status: 0 every build ran, carries its define and has 0 timing
-errors (and the .sdc pair is consistent); 1 otherwise; 2 Radiant or the
-project not found.
+errors (and the .sdc pair is consistent); 1 otherwise; 2 Radiant, the
+project or Lattice's gddr_sync.v (fetch_lattice_ip.py) not found.
 """
 
 import argparse
@@ -256,6 +256,11 @@ def main():
         tool = radiantc()
         if tool is None:
             print('radiantc not found; set RADIANT_DIR', file=sys.stderr)
+            return 2
+        # Lattice's gddr_sync.v is not in the repo (Lattice case C245033):
+        # copy it from the Radiant install first.
+        if subprocess.run([sys.executable, os.path.join(HERE, 'fetch_lattice_ip.py'), '--quiet']).returncode:
+            print('fetch_lattice_ip.py failed: no gddr_sync.v to build with', file=sys.stderr)
             return 2
         print('building %s with %s' % (', '.join(names), tool))
         since = time.time()

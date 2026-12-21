@@ -27,6 +27,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 # SRC: another copy of source/impl_1 (e.g. a scratch checkout) instead
 R=$(cd "${SRC:-$here/../headstage/source/impl_1}" && pwd)
 
+# Lattice's gddr_sync.v is not in the repo (Lattice case C245033): copy it
+# from the Radiant install. Only for this tree's own sources, not SRC=.
+if [ -z "${SRC:-}" ] && ! "$here/fetch_lattice_ip.py" --quiet; then
+	echo "fetch_lattice_ip.py failed: no gddr_sync.v to compile" >&2
+	exit 1
+fi
+
 if [ -z "${QUESTA_DIR:-}" ]; then
 	QUESTA_DIR=$(ls -d "$HOME"/lscc/radiant/*/questasim/linux_x86_64 2>/dev/null | sort | tail -1)
 fi

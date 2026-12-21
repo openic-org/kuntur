@@ -65,6 +65,13 @@ cd firmware/ble-usb-bridge && make -j8          # → build/ble_usb_bridge.bin
 `fpga/rhd-adapter/intan_rec_adapter.rdf`). Released bitstreams are tracked
 next to each implementation (`impl_*/*.bit`).
 
+Both FPGAs use Lattice's `gddr_sync.v`, which is not distributed with Kuntur:
+run `fpga/scripts/fetch_lattice_ip.py` once (needs Radiant 2025.2.1) before
+opening the projects in the Radiant GUI. It copies the file from your own
+Radiant installation, and the build and test scripts
+(`fpga/scripts/build_kuntur.py`, `fpga/scripts/run_kuntur_tb.sh`,
+`fpga/rhd-adapter/source/impl_1/tb/run_*.sh`) run it automatically.
+
 ## Licences
 
 - `hardware/` and `fpga/`: **CERN Open Hardware Licence v2 – Permissive**
@@ -73,6 +80,8 @@ next to each implementation (`impl_*/*.bit`).
 
 Third-party files (ST and Lattice generated code, the vendored bridge base in
 `firmware/ble-usb-bridge/base/`) keep their own notices. See `LICENSE`.
+Lattice's `gddr_sync.v` is not distributed with Kuntur; each user takes it from
+their own Radiant installation (`fpga/scripts/fetch_lattice_ip.py`).
 
 Intan, RHD2164 and RHX are trademarks of Intan Technologies; this project is
 not affiliated with or endorsed by Intan Technologies.

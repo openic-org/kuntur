@@ -73,6 +73,11 @@ firmware/headstage/tests/test_fpga_spi
 fpga/*/impl_*/**
 !fpga/*/impl_*/**/
 !fpga/*/impl_*/*.bit
+# Lattice's gddr_sync.v (Radiant ip/lifcl/ddr/rtl/) is not ours to
+# redistribute: the Lattice Reference Design License grants no such right
+# (Lattice support case C245033, 2026-12). fpga/scripts/fetch_lattice_ip.py
+# copies it from your own Radiant install; the build and tb scripts run it.
+fpga/headstage/source/impl_1/common/gddr_sync.v
 # GUI session state and simulator output
 fpga/*/.setting.ini
 fpga/*/.floorplanner.ini
