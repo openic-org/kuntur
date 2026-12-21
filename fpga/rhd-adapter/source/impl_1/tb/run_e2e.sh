@@ -9,6 +9,9 @@
 set -e
 Q=${QUESTA:-$HOME/lscc/radiant/2025.2.1/questasim/bin}
 HERE=$(cd "$(dirname "$0")" && pwd)
+# Lattice's gddr_sync.v is not in the repo (Lattice case C245033)
+"$HERE/../../../../scripts/fetch_lattice_ip.py" --quiet ||
+	{ echo "fetch_lattice_ip.py failed: no gddr_sync.v to compile" >&2; exit 1; }
 A=$(cd "$HERE/.." && pwd)
 K=$(cd "$A/../../../headstage/source/impl_1" && pwd)
 STAGE=$1; shift

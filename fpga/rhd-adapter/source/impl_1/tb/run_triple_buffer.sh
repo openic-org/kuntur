@@ -4,6 +4,9 @@
 #   TB_DIR=<dir>      work directory (default /tmp/triple_buffer_tb)
 set -e
 TB=$(cd "$(dirname "$0")" && pwd)
+# Lattice's gddr_sync.v is not in the repo (Lattice case C245033)
+"$TB/../../../../scripts/fetch_lattice_ip.py" --quiet ||
+	{ echo "fetch_lattice_ip.py failed: no gddr_sync.v to compile" >&2; exit 1; }
 IMPL=$(dirname "$TB")
 SRC=${TB_SRC:-$IMPL/intan_rec_adapter.v}
 DIR=${TB_DIR:-/tmp/triple_buffer_tb}
