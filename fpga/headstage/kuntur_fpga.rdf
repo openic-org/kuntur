@@ -52,7 +52,7 @@
     <Implementation title="impl_25k_bench" dir="impl_25k_bench" description="impl_25k_bench" synthesis="lse" default_strategy="Strategy1">
         <Options VERILOG_DIRECTIVES="KUNTUR_VARIANT=4'd3" def_top="kuntur_fpga" top="kuntur_fpga"/>
         <Source name="source/impl_1/kuntur_fpga.v" type="Verilog" type_short="Verilog">
-            <Options/>
+            <Options top_module="kuntur_fpga"/>
         </Source>
         <Source name="pll_25k/pll_25k.ipx" type="IPX_Module" type_short="IPX">
             <Options/>
